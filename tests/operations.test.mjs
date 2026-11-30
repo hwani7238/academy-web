@@ -3923,7 +3923,8 @@ test('boundary correction rejects incomplete prior cycles and concurrent attenda
  await assert.rejects(s.service.linkInvoiceLesson(correctionInput,'owner'),/마지막 회차/);assert.deepEqual(s.records,before);
  s.records.get('opsAccounts/p').updatedAt='concurrent';const fresh=structuredClone(s.records);await assert.rejects(s.service.linkInvoiceLesson(correctionInput,'owner'),/변경/);assert.deepEqual(s.records,fresh);
 });
-test('legacy preview and stale write requests cannot duplicate an allocated current pass on another date',async()=>{
+test('legacy preview and stale write requests cannot duplicate an allocated current pass on another date',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-25T03:00:00Z')});
  const s=await earlyRenewalFixture(),a=s.records.get('opsAccounts/p'),invoices=[s.records.get('opsInvoices/new'),s.records.get('opsInvoices/old')],attendance=[...s.records.values()].filter(r=>r.day&&r.studentId==='p');
  const data={day:'2026-11-25',accounts:[a],students:[{id:'p'}],attendance,invoices:invoices.filter(i=>i.status==='open'),settledInvoices:invoices.filter(i=>i.status==='paid'),sequenceContext:{positions:{},cycleStarts:[{studentId:'p',day:'2026-10-28'}]}};
  assert.equal(s.load('upcoming-billing').billingProjection(data,'2026-11-25').upcoming.length,0);
@@ -3964,4 +3965,81 @@ test('corrected pass continues at lesson one and one deduction without another i
  assert.equal([...s.records.keys()].filter(k=>k.startsWith('opsPayments/')).length,1);
  const a=s.records.get('opsAccounts/p'),records=[...s.records.values()].filter(r=>r.studentId==='p'&&r.day),seq=s.load('attendance-sequence').attendanceSequence([a],records,[]);
  assert.equal(seq.labels.get('p_2026-11-24'),'20');assert.equal(seq.labels.get('p_2026-11-25'),'1');
+});
+
+
+test('nightly closing is idempotent, preserves explicit records and never queues messages',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-30T13:00:00Z')});
+ const s=setup(), day='2026-11-30';
+ for(const id of ['waiting','present','absent','travel','sick','paused','cancelled','late_cancel','makeup_reserved','inactive','leave','unscheduled','moved','imported']){
+  await s.seed(id,1);
+  Object.assign(s.records.get(`opsAccounts/${id}`),{autoBilling:true,schedule:{rules:[{start:day,weekdays:[1]}],moves:[]}});
+ }
+ for(const status of ['present','absent','travel','sick','paused','cancelled','late_cancel','makeup_reserved'])
+  s.records.set(`opsAttendance/${status}_${day}`,{id:`${status}_${day}`,studentId:status,day,status,units:0});
+ s.records.get('opsAccounts/inactive').active=false;
+ s.records.get('students/leave').lifecycle={status:'paused',until:'2026-12-01'};
+ s.records.get('opsAccounts/unscheduled').schedule.rules[0].weekdays=[2];
+ s.records.get('opsAccounts/moved').schedule.moves=[{from:day,to:'2026-12-01'}];
+ s.records.get('opsAccounts/imported').importId='legacy';
+ s.records.set('opsImports/legacy',{asOf:day});
+ const before=new Map([...s.records].filter(([k])=>k.startsWith('opsAttendance/')));
+ const close=s.load('nightly-attendance').closeNightlyAttendance;
+ const results=await Promise.all([close(1),close(1)]);
+ assert.equal(results.reduce((n,r)=>n+r.cancelled,0),1);
+ assert.equal(s.records.get('opsAccounts/waiting').remaining,0);
+ assert.equal(s.records.get(`opsAttendance/waiting_${day}`).status,'late_cancel');
+ for(const [key,value] of before)assert.deepEqual(s.records.get(key),value);
+ for(const id of ['inactive','leave','unscheduled','moved','imported'])assert.equal(s.records.has(`opsAttendance/${id}_${day}`),false);
+ assert.equal([...s.records.keys()].some(k=>k.startsWith('opsNotices/')),false);
+ assert.equal((await close(1)).cancelled,0);
+});
+test('nightly closing rechecks concurrent attendance, lifecycle and schedule and supports zero deduction',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-30T13:00:00Z')});
+ const s=setup(), day='2026-11-30';await s.seed('waiting',8);
+ const account=s.records.get('opsAccounts/waiting');account.schedule={rules:[{start:day,weekdays:[1]}],moves:[]};
+ const input={studentId:'waiting',day,status:'late_cancel',units:1};
+ account.active=false;
+ assert.equal((await s.service.recordAttendance(input,'system','scheduled-close')).attendance.length,0);
+ account.active=true;
+ s.records.get('students/waiting').courseLifecycles={waiting:{status:'withdrawn'}};
+ assert.equal((await s.service.recordAttendance(input,'system','scheduled-close')).attendance.length,0);
+ delete s.records.get('students/waiting').courseLifecycles;
+ const results=await Promise.all([
+  s.service.recordAttendance({...input,status:'present'},'owner'),
+  s.service.recordAttendance(input,'system','scheduled-close'),
+ ]);
+ assert.equal(results[1].attendance.length,0);
+ assert.equal(s.records.get(`opsAttendance/waiting_${day}`).status,'present');
+ await s.seed('zero',8);s.records.get('opsAccounts/zero').schedule=account.schedule;
+ assert.equal((await s.load('nightly-attendance').closeNightlyAttendance(0)).cancelled,1);
+ assert.equal(s.records.get('opsAccounts/zero').remaining,8);
+ assert.equal(s.records.get(`opsAttendance/zero_${day}`).units,0);
+});
+test('nightly closing does no work before cutoff and isolates a failing course',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-30T12:59:59Z')});
+ const s=setup(),close=s.load('nightly-attendance').closeNightlyAttendance;
+ assert.equal((await close(1)).reason,'before-22-kst');assert.equal(s.records.size,0);
+ t.mock.timers.setTime(new Date('2026-11-30T13:00:00Z').getTime());
+ for(const id of ['bad','good']){await s.seed(id,8);s.records.get(`opsAccounts/${id}`).schedule={rules:[{start:'2026-11-30',weekdays:[1]}],moves:[]};}
+ const original=s.service.recordAttendance;
+ s.service.recordAttendance=(input,...args)=>input.studentId==='bad'?Promise.reject(Error('test conflict')):original(input,...args);
+ const result=await close(1);assert.equal(result.failed,1);assert.equal(result.cancelled,1);
+ const run=s.records.get(`opsAttendanceClosures/${result.runId}`);assert.equal(run.status,'partial-failure');
+ s.service.recordAttendance=original;
+ assert.equal((await close(1)).cancelled,1);assert.equal(s.records.get('opsAccounts/good').remaining,7);
+});
+test('nightly closing deducts exactly one canonical piano lesson and preserves receipts',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-10-04T13:00:00Z')});
+ const s=await canonicalServiceFixture();
+ const account=s.records.get('opsAccounts/v2');account.subject='피아노';account.sourceStudentId='v2';account.schedule={rules:[{start:'2026-10-01',weekdays:[0]}],moves:[]};
+ const receipts=structuredClone([...s.records].filter(([k])=>k.startsWith('opsPayments/')));
+ const close=s.load('nightly-attendance').closeNightlyAttendance;
+ assert.equal((await close(1)).cancelled,1);
+ assert.equal(s.records.get('opsAccounts/v2').remaining,0);
+ assert.equal(s.records.get('opsAttendance/v2_2026-10-04').units,1);
+ assert.equal((await close(1)).cancelled,0);
+ assert.equal(s.records.get('opsAccounts/v2').remaining,0);
+ assert.deepEqual([...s.records].filter(([k])=>k.startsWith('opsPayments/')),receipts);
+ assert.equal([...s.records.keys()].some(k=>k.startsWith('opsNotices/')),false);
 });

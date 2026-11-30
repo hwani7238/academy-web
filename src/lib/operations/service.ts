@@ -600,13 +600,25 @@ export async function recordAttendanceRange(input:Record<string,unknown>,actor:s
 
 // Manual records never send an arrival notification. Absolute units and revision
 // checks prevent a retry or another open tab from deducting twice.
-export async function recordAttendance(input: Record<string, unknown>, actor: string) {
+export async function recordAttendance(input: Record<string, unknown>, actor: string, policy?: 'scheduled-close') {
   const values = attendanceInput(input); const studentId = key(input.studentId);
   const db = database(); const id = `${studentId}_${values.day}`; const invoiceId = randomUUID();
   return db.runTransaction(async tx => {
     const ref = db.doc(`opsAttendance/${id}`); const accountRef = db.doc(`opsAccounts/${studentId}`);
     const [previous, accountSnap] = await Promise.all([tx.get(ref), tx.get(accountRef)]);
     const old = previous.data() as Attendance | undefined; let account = accountSnap.data() as Account | undefined;
+    // This trusted server-only policy is checked inside the same transaction as
+    // the write, so a concurrent check-in or schedule/lifecycle edit wins safely.
+    if (policy === 'scheduled-close') {
+      const skipped = { attendance: [] as Attendance[], accounts: [] as Account[], invoices: [] as Invoice[] };
+      if (previous.exists || !account?.active || values.day !== seoulDay() || !plannedLesson(account.schedule, values.day)) return skipped;
+      const owner = await tx.get(db.doc(`students/${account.sourceStudentId || studentId}`));
+      if (!owner.exists || enrollmentState(courseLifecycle(owner.data()!, studentId), values.day) !== 'active') return skipped;
+      if (account.importId) {
+        const source = await tx.get(db.doc(`opsImports/${account.importId}`));
+        if ((source.data()?.asOf || '') >= values.day) return skipped;
+      }
+    }
     if (!account) throw new Error('먼저 수강 설정을 저장해주세요.');
     const currentInvoice = account.openInvoiceId ? await tx.get(db.doc(`opsInvoices/${account.openInvoiceId}`)) : null;
     if (old && Object.entries(values).every(([k,v]) => (old as unknown as Record<string, unknown>)[k] === v)) return { attendance:[old], accounts:[account], invoices: currentInvoice?.exists ? [{...currentInvoice.data(),id:currentInvoice.id} as Invoice] : [] };
@@ -641,7 +653,7 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     account=pass.account;
     if(pass.invoice){if(pass.created)tx.create(db.doc(`opsInvoices/${pass.invoice.id}`),pass.invoice);else tx.update(db.doc(`opsInvoices/${pass.invoice.id}`),{...pass.invoice});audit(tx,db,actor,'allocate-pass',studentId,{passId:pass.passId,day:values.day,units:pass.invoice.units,remaining:account.remaining});}
     const remaining = adjustBalance(account.remaining, old?.units || 0, values.units);
-    const openInvoiceId = account.ledgerVersion!==2 && remaining <= 0 && values.units > (old?.units || 0) && !account.openInvoiceId && !passRows.some(invoiceAwaitingStart) && !unresolvedReceipts(passRows).length ? newInvoice(tx, db, account, invoiceId, '수동 출결 기록 후 소진', stamp) : account.openInvoiceId;
+    const openInvoiceId = account.ledgerVersion!==2 && remaining <= 0 && values.units > (old?.units || 0) && !account.openInvoiceId && !passRows.some(invoiceAwaitingStart) && !unresolvedReceipts(passRows).length ? newInvoice(tx, db, policy === 'scheduled-close' ? {...account, autoBilling:false} : account, invoiceId, policy === 'scheduled-close' ? '자동 당일 취소 후 소진' : '수동 출결 기록 후 소진', stamp) : account.openInvoiceId;
     const review = account.ledgerVersion!==2 && remaining > 0 && values.units < (old?.units || 0);
     const reviewPatch = review && currentInvoice?.data()?.status === 'open' && !currentInvoice.data()?.reservedPass ? invoiceReviewPatch({kind:values.status==='cancelled'?'attendance_cancelled':'attendance_changed',day:values.day,beforeRemaining:accountSnap.data()!.remaining,afterRemaining:remaining},stamp) : undefined;
     if (reviewPatch) tx.update(currentInvoice!.ref, reviewPatch);
@@ -1092,3 +1104,4 @@ export async function monthlyPayment(input:Record<string,unknown>,actor:string){
   audit(tx,db,actor,'payment',studentId,{invoiceId,amount:input.amount,method,paymentDate,complete,creditedUnits:0,source:'monthly',lessonDate:day,duplicateReceiptIds,duplicateReceiptReason:text(input.duplicateReceiptReason)});
  });
 }
+
