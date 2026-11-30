@@ -10,6 +10,13 @@ export function attendanceForecastSequence(
   context: Snapshot['sequenceContext'], dates: string[], today: string,
 ) {
   const occupied = new Set([...records, ...legacy.filter(r=>!context?.canonical?.[r.studentId]||r.day<context.canonical[r.studentId].seed.from), ...(context?.references || []).filter(r=>!context?.canonical?.[r.studentId])].map(row => `${row.studentId}_${row.day}`));
+  // A later month's snapshot contains only that month's visible attendance.
+  // Keep earlier ledger records authoritative when projecting from today, so a
+  // saved pause cannot be replaced by a synthetic present lesson at month end.
+  for (const [studentId, ledger] of Object.entries(context?.canonical || {})) {
+    for (const row of [...ledger.records, ...(ledger.seed.history || [])]) occupied.add(`${studentId}_${row.day}`);
+    for (const day of ledger.seed.deferredDays || []) occupied.add(`${studentId}_${day}`);
+  }
   const projected: Pick<Attendance, 'studentId' | 'day' | 'units' | 'status'>[] = [];
   for (const account of accounts) {
     if (!account.active || !account.schedule) continue;

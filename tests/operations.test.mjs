@@ -4043,3 +4043,32 @@ test('nightly closing deducts exactly one canonical piano lesson and preserves r
  assert.deepEqual([...s.records].filter(([k])=>k.startsWith('opsPayments/')),receipts);
  assert.equal([...s.records.keys()].some(k=>k.startsWith('opsNotices/')),false);
 });
+
+test('December forecasts preserve a November pause instead of inventing an attended lesson across months',()=>{
+ const s=setup(),forecast=s.load('attendance-forecast').attendanceForecastSequence;
+ const account={id:'weekly',active:true,ledgerVersion:2,planUnits:4,planAmount:180000,remaining:2,schedule:{rules:[{start:'2026-11-16',weekdays:[1]}],moves:[]}};
+ const invoice={id:'pass',passId:'pass',studentId:'weekly',lessonDate:'2026-11-16',cycleStart:'2026-11-16',units:4,amount:180000,paid:180000,status:'paid',allocationState:'allocated'};
+ const seed={version:2,from:'2026-11-16',passes:[{id:'pass',invoiceId:'pass',start:'2026-11-16',units:4,amount:180000}],archived:[],adjustments:[],createdAt:'',sourceFingerprint:''};
+ const row=(day,status='present')=>({id:`weekly_${day}`,studentId:'weekly',day,status,units:status==='present'?1:0});
+ const records=[row('2026-11-16'),row('2026-11-23'),row('2026-11-30','paused')];
+ const context={positions:{weekly:2},cycleStarts:[],canonical:{weekly:{seed,records,invoices:[invoice],today:'2026-11-30'}}};
+ const before=structuredClone({account,context});
+ const dates=['2026-12-07','2026-12-14','2026-12-21','2026-12-28'];
+ const december=forecast([account],[],[],context,dates,'2026-11-30');
+ assert.equal(december.forecast.get('weekly_2026-12-07'),'3');
+ assert.equal(december.forecast.get('weekly_2026-12-14'),'4');
+ assert.equal(december.forecast.get('weekly_2026-12-21'),'1');
+ assert.deepEqual({account,context},before);
+ // All known native statuses must stay authoritative outside the viewed month.
+ for(const status of ['paused','cancelled','makeup_reserved','makeup','travel','sick','absent','late_cancel','present']){
+  const known={...context,canonical:{weekly:{...context.canonical.weekly,records:[...records.slice(0,2),row('2026-11-30',status)]}}};
+  const next=forecast([account],[],[],known,dates,'2026-11-30');
+  const same=forecast([account],known.canonical.weekly.records,[],known,dates,'2026-11-30');
+  assert.equal(next.forecast.get('weekly_2026-12-07'),same.forecast.get('weekly_2026-12-07'),status);
+ }
+ // Imported history and approved deferrals also occupy the original lesson day.
+ for(const pauseSeed of [{...seed,history:records},{...seed,history:records.slice(0,2),deferredDays:['2026-11-30']}]){
+  const imported={...context,canonical:{weekly:{...context.canonical.weekly,seed:pauseSeed,records:[]}}};
+  assert.equal(forecast([account],[],[],imported,dates,'2026-11-30').forecast.get('weekly_2026-12-07'),'3');
+ }
+});
