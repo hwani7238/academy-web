@@ -11,10 +11,10 @@ function visit(node){
  ts.forEachChild(node,visit);
 }
 visit(source);assert.ok(expression,'calendar quick actions must be rendered');
-const code=ts.transpileModule(`export function render(ctx:any){const {selected,today,current,busy,saving,selectedCyclePaid,course,lookup,relatedDay,defaultAttendanceUnits,ATTENDANCE_LABELS,setStatus,setUnits,setDetailed,commit}=ctx;return ${expression.getText(source)};}`,{fileName:'actions.tsx',compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText;
+const code=ts.transpileModule(`export function render(ctx:any){const {selected,today,current,busy,saving,selectedCyclePaid,course,lookup,missedDates,relatedDay,defaultAttendanceUnits,ATTENDANCE_LABELS,setStatus,setUnits,setDetailed,commit}=ctx;return ${expression.getText(source)};}`,{fileName:'actions.tsx',compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText;
 const exports={};new Function('require','exports',code)(()=>({jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})}),exports);
 function actions(day,current){
- const changes={};const buttons=exports.render({selected:{studentId:'student',day},today:'2026-11-19',current,busy:false,saving:false,selectedCyclePaid:false,course:'피아노',lookup:new Map(),relatedDay:'2026-11-14',defaultAttendanceUnits:s=>['present','makeup'].includes(s)?1:0,ATTENDANCE_LABELS:{makeup:'보강',makeup_reserved:'보강 예약'},setStatus:s=>changes.status=s,setUnits:n=>changes.units=n,setDetailed:v=>changes.detailed=v,commit:()=>assert.fail('makeup must open the origin-date form before saving')});
+ const changes={};const buttons=exports.render({selected:{studentId:'student',day},today:'2026-11-19',current,busy:false,saving:false,selectedCyclePaid:false,course:'피아노',lookup:new Map(),missedDates:[],relatedDay:'2026-11-14',defaultAttendanceUnits:s=>['present','makeup'].includes(s)?1:0,ATTENDANCE_LABELS:{makeup:'보강',makeup_reserved:'보강 예약'},setStatus:s=>changes.status=s,setUnits:n=>changes.units=n,setDetailed:v=>changes.detailed=v,commit:()=>assert.fail('makeup must open the origin-date form before saving')});
  const find=label=>buttons.find(b=>b.props.children[0].props.children===label);
  return {find,changes};
 }
