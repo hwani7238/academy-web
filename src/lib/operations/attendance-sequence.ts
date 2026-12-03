@@ -1,3 +1,4 @@
+import {additionalMakeupKey} from './additional-makeups';
 import { referenceOrdinal, type LessonReference } from './lesson-reference';
 import {passUnitsOn,passCycleStarts,passPlanResetFrom} from './pass-history';
 import type { Account, Attendance, Snapshot } from './model';
@@ -18,7 +19,7 @@ export type SequenceContext = {
   firstLessonTimes?: Record<string, string>;
   cycleStarts: { studentId: string; day: string }[];
 };
-type RecordRow = Pick<Attendance, 'studentId' | 'day' | 'units' | 'status' | 'relatedDay' | 'range' | 'passAllocations'> & Partial<Pick<Attendance, 'at'>>;
+type RecordRow = Pick<Attendance, 'studentId' | 'day' | 'units' | 'status' | 'relatedDay' | 'range' | 'passAllocations' | 'additionalMakeups'> & Partial<Pick<Attendance, 'at'>>;
 type Legacy = NonNullable<Snapshot['legacyAttendance']>[number];
 
 // Display-only chronology: neither payments nor current balances rewrite old lessons.
@@ -145,6 +146,12 @@ export function attendanceSequence(accounts: Pick<Account, 'id' | 'planUnits' | 
     const original = row.relatedDay && row.relatedDay !== row.day
       ? missedLessons[`${row.studentId}_${row.relatedDay}`] : undefined;
     if (original || row.fallback) labels.set(row.key, original || row.fallback!);
+  }
+  for(const row of records)for(const extra of row.additionalMakeups||[]){
+    if(extra.status!=='makeup')continue;
+    const key=additionalMakeupKey(row,extra.id);
+    const label=projections.get(row.studentId)?.labels[key]||missedLessons[`${row.studentId}_${extra.relatedDay}`]||labels.get(`${row.studentId}_${extra.relatedDay}`);
+    if(label)labels.set(key,label);
   }
   return { positions, labels, missedLessons, cycleFirstDays, firstLessonTimes, paidFirstSlots, firstSlotInvoices };
 }

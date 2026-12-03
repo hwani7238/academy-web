@@ -157,6 +157,24 @@ export function demoAction(current: Snapshot, input: Record<string, unknown>): {
     if(!account)throw Error('먼저 수강 설정을 저장해주세요.');
     const changes=rangeAttendance(input,account,data.attendance.filter(r=>r.studentId===account.id),new Set((data.legacyAttendance||[]).filter(r=>r.studentId===account.id).map(r=>r.day)),at);
     const ids=new Set(changes.map(r=>r.id));data.attendance=[...data.attendance.filter(r=>!ids.has(r.id)),...changes];
+  } else if (input.action === 'saveAdditionalMakeups') {
+    const row=data.attendance.find(r=>r.studentId===input.studentId&&r.day===input.day);
+    if(!account||!row||!['present','makeup'].includes(row.status||'present')||row.day>seoulDay())throw Error('실제 출석이 있는 날짜에 추가해주세요.');
+    if(row.updatedAt!==input.expectedUpdatedAt)throw Error('출결이 변경됐습니다. 창을 다시 열어주세요.');
+    row.additionalMakeups ||= [];
+    if(input.cancelId){const extra=row.additionalMakeups.find(m=>m.id===input.cancelId&&m.status==='makeup');if(!extra)throw Error('보강을 다시 확인해주세요.');extra.status='cancelled';extra.updatedAt=at;account.remaining+=extra.balanceUnits;}
+    else{
+      const days=Array.isArray(input.relatedDays)?input.relatedDays.map(validDay):[];
+      if(!days.length||days.length>10||new Set(days).size!==days.length)throw Error('보강 횟수와 원수업 날짜를 확인해주세요.');
+      for(const [index,day] of days.entries()){
+        const source=data.attendance.find(r=>r.studentId===account.id&&r.day===day);
+        if(day===row.day||!source||!['absent','travel','sick','late_cancel'].includes(source.status||''))throw Error('원수업의 결석 기록을 확인해주세요.');
+        if(data.attendance.some(r=>r.studentId===account.id&&((['makeup','makeup_reserved'].includes(r.status||'')&&r.relatedDay===day)||r.additionalMakeups?.some(m=>m.status==='makeup'&&m.relatedDay===day))))throw Error('이미 예약되었거나 완료된 보강입니다.');
+        const units=source.units>0?0:1,balanceUnits=account.currentPassStart&&day<account.currentPassStart?0:units;
+        row.additionalMakeups.push({id:`${input.requestId}_${index}`,relatedDay:day,units,balanceUnits,status:'makeup',at,updatedAt:at});account.remaining-=balanceUnits;
+      }
+    }
+    row.updatedAt=at;account.updatedAt=at;
   } else if (input.action === 'recordAttendance') {
     const values = attendanceInput(input);
     if (!account) throw new Error('먼저 수강 설정을 저장해주세요.');

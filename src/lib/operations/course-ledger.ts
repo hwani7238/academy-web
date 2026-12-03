@@ -1,3 +1,4 @@
+import {expandAdditionalMakeups} from './additional-makeups';
 import { attendanceSequence } from './attendance-sequence';
 import { passUnitsOn } from './pass-history';
 import { passStart, receiptComplete } from './pass-settlement';
@@ -76,7 +77,7 @@ export function buildCourseLedger(evidence:LedgerEvidence,today:string):CourseLe
   }
  }
  // Second pass resolves both advance makeups and makeups for old passes.
- for(const row of records.filter(r=>['makeup','makeup_reserved'].includes(r.status||'')&&r.relatedDay)){
+ for(const row of expandAdditionalMakeups(records).filter(r=>['makeup','makeup_reserved'].includes(r.status||'')&&r.relatedDay)){
   const pass=passOn(row.relatedDay!),slots=pass?.slots.filter(s=>s.originDay===row.relatedDay)||[];
   if(!slots.length){issues.push(`${row.day}: 보강 원수업 회차 확인 필요`);continue;}
   for(const slot of slots){

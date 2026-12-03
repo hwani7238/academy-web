@@ -229,7 +229,7 @@ export async function configure(input: Record<string, unknown>, actor: string) {
 async function makeupSource(tx: Transaction, db: Firestore, account: Account, day: string, relatedDay: string, attendanceId: string) {
   if (!relatedDay || relatedDay === day) throw Error('보강할 원래 수업일을 확인해주세요.');
   const records = await tx.get(db.collection('opsAttendance').where('studentId', '==', account.id));
-  if (records.docs.some(d => d.id !== attendanceId && d.data().relatedDay === relatedDay && ['makeup','makeup_reserved'].includes(d.data().status))) throw Error('이 수업의 보강이 이미 예약되었거나 완료되었습니다. 기존 보강을 먼저 취소해주세요.');
+  if (records.docs.some(d => (d.id !== attendanceId && d.data().relatedDay === relatedDay && ['makeup','makeup_reserved'].includes(d.data().status)) || (d.data().additionalMakeups||[]).some((m:NonNullable<Attendance['additionalMakeups']>[number])=>m.status==='makeup'&&m.relatedDay===relatedDay))) throw Error('이 수업의 보강이 이미 예약되었거나 완료되었습니다. 기존 보강을 먼저 취소해주세요.');
   const original = records.docs.find(d => d.data().day === relatedDay)?.data() as Attendance | undefined;
   if (original) {
     if (!['absent','travel','sick','late_cancel'].includes(original.status || '') || (original.range && !plannedLesson(account.schedule, relatedDay))) throw Error('원래 날짜의 결석·여행 기록을 확인해주세요.');
@@ -308,7 +308,7 @@ async function registerArrival(studentId: string, digits: string, actor: string,
     if(pass.invoice){if(pass.created)tx.create(db.doc(`opsInvoices/${pass.invoice.id}`),pass.invoice);else tx.update(db.doc(`opsInvoices/${pass.invoice.id}`),{...pass.invoice});audit(tx,db,actor,'allocate-pass',id,{passId:pass.passId,day,units:pass.invoice.units,remaining:account.remaining});}
     const remaining = adjustBalance(account.remaining, 0, units);
     const openInvoiceId = account.ledgerVersion!==2 && remaining <= 0 && units > 0 && !account.openInvoiceId && !passRows.some(invoiceAwaitingStart) && !unresolvedReceipts(passRows).length ? newInvoice(tx, db, account, invoiceId, '수업 횟수 소진') : account.openInvoiceId;
-    tx.set(attendanceRef, { ...(pass.passId?{passId:pass.passId}:{}),id: attendanceId, studentId: id, name: account.name, day, at: now(), units, status: reservation ? 'makeup' : 'present', source: teacher ? 'teacher' : 'kiosk', ...(teacher ? {arrivalAt:teacher.arrivalAt, notificationSuppressed:true} : {}), note: reservation?.note || '', ...(reservation ? {relatedDay:reservation.relatedDay} : {}), updatedAt: now() });
+    tx.set(attendanceRef, { ...(attended.data()?.additionalMakeups?{additionalMakeups:attended.data()!.additionalMakeups}:{}),...(pass.passId?{passId:pass.passId}:{}),id: attendanceId, studentId: id, name: account.name, day, at: now(), units, status: reservation ? 'makeup' : 'present', source: teacher ? 'teacher' : 'kiosk', ...(teacher ? {arrivalAt:teacher.arrivalAt, notificationSuppressed:true} : {}), note: reservation?.note || '', ...(reservation ? {relatedDay:reservation.relatedDay} : {}), updatedAt: now() });
     tx.update(ref, { ...account, remaining, openInvoiceId, updatedAt: now() });
     if (!teacher && !previousNotice?.exists) enqueue(tx, db, `attendance_${attendanceId}`, account, 'attendance', { student_name: String(owner.name || account.name), attendance_time: new Date().toLocaleTimeString('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false }) });
     if (teacher && previousNotice?.exists && ['queued','blocked'].includes(previousNotice.data()?.status)) tx.update(previousNotice.ref, { status:'cancelled', error:'강사가 알림 없이 출석 처리했습니다.' });
@@ -346,6 +346,7 @@ export async function adjust(input: Record<string, unknown>, actor: string) {
     const currentInvoice = account.openInvoiceId ? await tx.get(db.doc(`opsInvoices/${account.openInvoiceId}`)) : null;
     const passes=(await tx.get(db.collection('opsInvoices').where('studentId','==',account.id))).docs.map(d=>d.data() as Invoice);
     const records=(await tx.get(db.collection('opsAttendance').where('studentId','==',account.id))).docs.map(d=>d.data() as Attendance);
+    if(units!==attendance.units&&records.some(r=>r.additionalMakeups?.some(m=>m.status==='makeup'&&m.relatedDay===attendance.day)))throw Error('이 수업에 연결된 추가 보강을 먼저 취소한 뒤 차감 횟수를 수정해주세요.');
     const stamp=now(),edited={...attendance,units,note,updatedAt:stamp};
     const reconciliation=reconcileAttendance(account,passes,records,edited,stamp,invoiceId);
     if(reconciliation){
@@ -592,6 +593,7 @@ export async function recordAttendanceRange(input:Record<string,unknown>,actor:s
   }
   const previous=records.filter(d=>d.exists).map(d=>d.data() as Attendance);
   const attendance=rangeAttendance(input,account,previous,legacyDays,now());
+  if(attendance.length){const all=(await tx.get(db.collection('opsAttendance').where('studentId','==',studentId))).docs.map(d=>d.data() as Attendance);if(all.some(r=>r.additionalMakeups?.some(m=>m.status==='makeup'&&attendance.some(a=>a.day===m.relatedDay&&a.status!==previous.find(p=>p.day===a.day)?.status))))throw Error('이 기간에 추가 보강과 연결된 원수업이 있습니다. 추가 보강을 먼저 취소한 뒤 수정해주세요.');}
   for(const row of attendance)tx.set(db.doc(`opsAttendance/${row.id}`),row);
   if(attendance.length)audit(tx,db,actor,'attendance-range',studentId,{start:input.start,end:input.end,status:input.status,rangeId:input.rangeId,days:attendance.map(r=>r.day),before:previous});
   return {attendance:attendance.length?attendance:previous};
@@ -632,6 +634,8 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     const stamp=now();
     const passRows=(await tx.get(db.collection('opsInvoices').where('studentId','==',studentId))).docs.map(d=>({...d.data(),id:d.id}) as Invoice);
     const passRecords=(await tx.get(db.collection('opsAttendance').where('studentId','==',studentId))).docs.map(d=>d.data() as Attendance);
+    if(old?.additionalMakeups?.some(m=>m.status==='makeup')&&!['present','makeup'].includes(values.status))throw Error('같은 날 추가 보강이 있습니다. 추가 보강을 먼저 취소한 뒤 출결 상태를 바꿔주세요.');
+    if(old&&(old.status!==values.status||old.units!==values.units)&&passRecords.some(r=>r.additionalMakeups?.some(m=>m.status==='makeup'&&m.relatedDay===values.day)))throw Error('이 수업에 연결된 추가 보강이 있습니다. 추가 보강을 먼저 취소한 뒤 원수업을 수정해주세요.');
     const edited:Attendance={...old,...values,id,studentId,name:account.name,source:old?.source||'manual',at:old?.at||stamp,updatedAt:stamp};
     delete edited.range;
     const reconciliation=reconcileAttendance(account,passRows,passRecords,edited,stamp,invoiceId);
@@ -668,6 +672,45 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     if(activation||pass.invoice)return; // Full refresh also loads the new cycle boundary and invoice date.
     return { attendance:[attendance], accounts:[updatedAccount], invoices };
   });
+}
+
+/** A completed extra lesson has its own source and audit identity. It never replaces the regular attendance. */
+export async function saveAdditionalMakeups(input:Record<string,unknown>,actor:string){
+ const studentId=key(input.studentId),day=validDay(input.day),requestId=key(input.requestId);
+ const cancelId=input.cancelId?key(input.cancelId):'';
+ const relatedDays=cancelId?[]:(Array.isArray(input.relatedDays)?input.relatedDays.map(validDay):[]);
+ if(!cancelId&&(!relatedDays.length||relatedDays.length>10||new Set(relatedDays).size!==relatedDays.length))throw Error('추가 보강 횟수와 서로 다른 원수업 날짜를 확인해주세요.');
+ if(day>seoulDay())throw Error('추가 보강 완료는 실제 수업한 날짜에만 기록해주세요.');
+ const db=database(),id=`${studentId}_${day}`,ref=db.doc(`opsAttendance/${id}`),accountRef=db.doc(`opsAccounts/${studentId}`);
+ const auditRef=db.doc(`opsAudit/additional_makeup_${requestId}`),digest=hash(JSON.stringify([studentId,day,relatedDays,cancelId]));
+ await db.runTransaction(async tx=>{
+  const [a,r,prior]=await Promise.all([tx.get(accountRef),tx.get(ref),tx.get(auditRef)]);
+  if(prior.exists){if(prior.data()?.digest!==digest)throw Error('이미 처리한 요청과 내용이 다릅니다.');return;}
+  const account=a.data() as Account|undefined,old=r.data() as Attendance|undefined;
+  if(!account||!old)throw Error('이 날짜의 정규 출석 또는 보강 완료를 먼저 기록해주세요.');
+  if(old.updatedAt!==input.expectedUpdatedAt)throw Error('다른 화면에서 출결이 변경됐습니다. 새로고침 후 다시 확인해주세요.');
+  const stamp=new Date(Math.max(Date.now(),(Date.parse(old.updatedAt)||0)+1)).toISOString();
+  const extras=structuredClone(old.additionalMakeups||[]);let balanceDelta=0;
+  if(cancelId){
+   const extra=extras.find(m=>m.id===cancelId&&m.status==='makeup');
+   if(!extra)throw Error('취소할 추가 보강을 다시 확인해주세요.');
+   extra.status='cancelled';extra.updatedAt=stamp;balanceDelta=extra.balanceUnits;
+  }else{
+   if(!['present','makeup'].includes(old.status||'present'))throw Error('정규 출석 또는 보강 완료가 있는 날짜에 추가해주세요.');
+   if(extras.filter(m=>m.status==='makeup').length+relatedDays.length>10)throw Error('하루 추가 보강은 최대 10회까지 기록할 수 있습니다.');
+   for(const [index,relatedDay] of relatedDays.entries()){
+    const source=await makeupSource(tx,db,account,day,relatedDay,'');
+    const units=source.charged?0:1;
+    // Legacy balances include uncharged absences; an older pass never consumes current rights.
+    const balanceUnits=account.ledgerVersion===2?0:account.currentPassStart&&relatedDay<account.currentPassStart?0:units;
+    extras.push({id:hash(`${requestId}_${index}`),relatedDay,units,balanceUnits,status:'makeup',at:stamp,updatedAt:stamp});
+    balanceDelta-=balanceUnits;
+   }
+  }
+  tx.set(ref,{...old,additionalMakeups:extras,updatedAt:stamp});
+  tx.update(accountRef,{remaining:account.remaining+balanceDelta,updatedAt:stamp});
+  tx.create(auditRef,{actor,action:'additional-makeups',studentId,digest,at:stamp,detail:{attendanceId:id,before:old.additionalMakeups||[],after:extras,balanceDelta}});
+ });
 }
 
 // Absolute balance correction, separate from attendance and payment records.
@@ -1104,4 +1147,5 @@ export async function monthlyPayment(input:Record<string,unknown>,actor:string){
   audit(tx,db,actor,'payment',studentId,{invoiceId,amount:input.amount,method,paymentDate,complete,creditedUnits:0,source:'monthly',lessonDate:day,duplicateReceiptIds,duplicateReceiptReason:text(input.duplicateReceiptReason)});
  });
 }
+
 

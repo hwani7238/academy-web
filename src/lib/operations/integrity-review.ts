@@ -48,7 +48,7 @@ export function monthlyReview(evidence:LedgerEvidence[],month:string,stamp:strin
   if(seen.has(key))issues.push({studentId:p.studentId,name:owner.get(p.studentId)||'수납 기록',day:p.paymentDate||'',kind:'duplicate-receipt',reason:`같은 날짜·수단·금액(${p.amount.toLocaleString()}원)의 수납이 반복됩니다. 실제 중복 여부를 확인해주세요.`,automatic:false});seen.add(key);
  }
  let attendanceCount=0,chargedUnits=0;
- for(const e of evidence){for(const a of e.attendance.filter(r=>r.day.startsWith(month)&&r.status!=='cancelled'&&r.status!=='paused')){attendanceCount++;chargedUnits+=a.units;}
+ for(const e of evidence){for(const a of e.attendance.filter(r=>r.day.startsWith(month)&&r.status!=='cancelled'&&r.status!=='paused')){attendanceCount++;chargedUnits+=a.units+(a.additionalMakeups||[]).filter(m=>m.status==='makeup').reduce((sum,m)=>sum+m.units,0);}
   for(const i of e.invoices.filter(i=>i.status!=='cancelled')){const receipts=e.payments.filter(p=>p.invoiceId===i.id&&!p.cancelledAt);if(!receipts.some(p=>active.some(a=>a.id===p.id)))continue;const actual=receipts.reduce((n,p)=>n+p.amount,0);if(actual!==i.paid)issues.push({studentId:e.account.id,name:e.account.name,day:i.lessonDate||'',kind:'receipt-link',reason:`청구 수납액 ${i.paid.toLocaleString()}원과 실제 기록 ${actual.toLocaleString()}원이 다릅니다.`,automatic:false});}
  }
  return {month,checkedAt:stamp,through:lastDayOfMonth(month),receiptCount:active.length,amount,byMethod,attendanceCount,chargedUnits,issues};

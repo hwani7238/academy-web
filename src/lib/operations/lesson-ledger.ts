@@ -1,3 +1,4 @@
+import {expandAdditionalMakeups} from './additional-makeups';
 import {invoiceContractProblem} from './invoice-contract';
 import type { Account, Attendance, Invoice } from './model';
 import { plannedLesson } from './schedule';
@@ -11,14 +12,14 @@ export type LessonLedgerSeed = { deferredDays?:string[];version:2; history?:Atte
 export type AllocatedLesson = { id:string; passId:string; ordinal:number; day:string; attendanceIds:string[]; makeupDays:string[]; charged:number; reserved:boolean; projected:boolean };
 export type ProjectedPass = LedgerPassSeed & { slots:AllocatedLesson[]; charged:number; remaining:number; usedOrdinal:number; actual:boolean };
 export type LessonLedgerProjection = { version:2; passes:ProjectedPass[]; labels:Record<string,string>; assignments:Record<string,{passId:string;ordinal:number;sourceDay:string}[]>; currentPassId:string; currentRemaining:number; previousMakeups:number; currentMakeups:number; issues:string[] };
-export type LedgerAttendance = Attendance & { projected?:boolean };
+export type LedgerAttendance = Attendance & { projected?:boolean; additionalLabelKey?:string };
 const regular = (r:LedgerAttendance) => !['makeup','makeup_reserved','paused','cancelled'].includes(r.status||'present');
 const dayOf=(i:Invoice)=>i.lessonDate||i.cycleStart||'';
 
 export function projectLessonLedger(account:Account,seed:LessonLedgerSeed,attendance:LedgerAttendance[],invoices:Invoice[],today:string,reflowFrom?:string):LessonLedgerProjection {
  const combined=new Map<string,LedgerAttendance>((seed.history||[]).map(r=>[r.day,r]));
  for(const row of attendance.filter(r=>r.studentId===account.id))combined.set(row.day,row);
- const rows=[...combined.values()].filter(r=>r.studentId===account.id).map(r=>seed.deferredDays?.includes(r.day)?{...r,status:'paused' as const,units:0}:r).sort((a,b)=>a.day.localeCompare(b.day)||a.id.localeCompare(b.id));
+ const rows=expandAdditionalMakeups([...combined.values()]).filter(r=>r.studentId===account.id).map(r=>!r.additionalLabelKey&&seed.deferredDays?.includes(r.day)?{...r,status:'paused' as const,units:0}:r).sort((a,b)=>a.day.localeCompare(b.day)||a.id.localeCompare(b.id));
  const bills=invoices.filter(i=>i.studentId===account.id&&i.status!=='cancelled');
  const issues:string[]=[],labels:Record<string,string>={},assignments:LessonLedgerProjection['assignments']={};
  const definitions=seed.passes.filter(p=>!p.invoiceId||bills.some(i=>i.id===p.invoiceId)).map(p=>{
@@ -70,6 +71,7 @@ export function projectLessonLedger(account:Account,seed:LessonLedgerSeed,attend
   labels[`${account.id}_${row.day}`]=numbers.join('·');
  }
  for(const row of rows.filter(r=>r.day>=seed.from&&['makeup','makeup_reserved'].includes(r.status||''))){
+  if(row.additionalLabelKey&&rows.some(r=>r.id!==row.id&&['makeup','makeup_reserved'].includes(r.status||'')&&r.relatedDay===row.relatedDay)){issues.push(`${row.day}: 같은 원수업의 보강이 이미 예약되었거나 완료되었습니다.`);continue;}
   if(!row.relatedDay){issues.push(`${row.day}: 보강 원수업 날짜 확인 필요`);continue;}
   const source=passes.flatMap(p=>p.slots.map(s=>({p,s}))).filter(({s})=>s.day===row.relatedDay);
   if(source.length){
@@ -80,14 +82,14 @@ export function projectLessonLedger(account:Account,seed:LessonLedgerSeed,attend
     if(charge>0&&s.charged<1){s.charged++;p.charged++;charge--;p.actual ||= row.day<=today;}
    }
    if(charge>0)issues.push(`${row.day}: 같은 원수업을 중복 차감할 수 없습니다.`);
-   labels[`${account.id}_${row.day}`]=source.map(({s})=>s.ordinal).join('·');
+   labels[row.additionalLabelKey||`${account.id}_${row.day}`]=source.map(({s})=>s.ordinal).join('·');
   }else{
    const old=archived.get(row.relatedDay);
    if(!old||!old.makeupEligible){issues.push(`${row.day}: 이전 보강 원수업 확인 필요 (${row.relatedDay})`);continue;}
    const amount=row.status==='makeup'&&!row.projected?row.units:0;
    old.charged+=amount;old.makeupDays.push(row.day);
    if(old.charged>1)issues.push(`${row.day}: 이전 원수업 중복 차감 확인 필요`);
-   if(old.ordinal)labels[`${account.id}_${row.day}`]=String(old.ordinal);
+   if(old.ordinal)labels[row.additionalLabelKey||`${account.id}_${row.day}`]=String(old.ordinal);
    assignments[row.id]=[{passId:old.passId,ordinal:old.ordinal||0,sourceDay:old.day}];
   }
  }

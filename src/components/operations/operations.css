@@ -211,3 +211,5 @@
 
 .whee-ops .daily-waiting td,.whee-ops .daily-waiting strong,.whee-ops .daily-waiting small{color:#737373}
 .whee-ops .daily-arrived td,.whee-ops .daily-arrived strong,.whee-ops .daily-arrived .attendance-time-button{color:#111}
+
+.attendance-cell .additional-makeup-caption { color:#a34b00; background:#fff2dc; border-top:1px solid #f0c98c; margin-top:3px; padding:2px 1px; line-height:1.25; overflow-wrap:anywhere; }

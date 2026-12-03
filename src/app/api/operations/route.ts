@@ -47,7 +47,7 @@ export async function GET(request: Request) {
       timing.measure('notices', () => db.collection('opsNotices').orderBy('createdAt', 'desc').limit(50).get()),
       timing.measure('devices', () => db.collection('opsDevices').get()),
       timing.measure('imports', importSources),
-      timing.measure('history', () => db.collection('opsAttendance').where('day', '<', `${month}-01`).select('studentId', 'day', 'units', 'status', 'relatedDay', 'range', 'unpaidCycleStart', 'at', 'passAllocations').get()),
+      timing.measure('history', () => db.collection('opsAttendance').where('day', '<', `${month}-01`).select('studentId', 'day', 'units', 'status', 'relatedDay', 'range', 'unpaidCycleStart', 'at', 'passAllocations', 'additionalMakeups').get()),
       timing.measure('cycles', () => db.collection('opsInvoices').where('creditUnits', '==', 0).select('studentId', 'cycleStart', 'status').get()),
       timing.measure('lessonReferences', () => db.collection('opsLessonReferences').get()),
       timing.measure('legacyCorrections', () => db.collection('opsLegacyCorrections').get()),
@@ -96,7 +96,7 @@ export async function GET(request: Request) {
     const canonicalAccounts=rows(accounts).map(value=>{const a=value as Account,c=canonical[a.id];if(!c)return a;const p=projectLessonLedger(a,c.seed,c.records,c.invoices,seoulDay());return {...a,remaining:p.currentRemaining,previousMakeups:p.previousMakeups,currentMakeups:p.currentMakeups,upcomingPasses:p.passes.filter(v=>v.invoiceId&&v.start>seoulDay()).map(v=>({start:v.start,remaining:v.remaining}))};});
     const priorSequence = attendanceSequence(accounts.docs.map(d=>({...d.data(),id:d.id}) as Account), priorAttendance.docs.map(d=>d.data() as Attendance), allLegacy.filter(r=>r.day<beforeMonth), {canonical,positions:{},references:references.filter(r=>r.day<beforeMonth),cycleStarts:cycleStarts.filter(r=>r.day<beforeMonth)});
     const sequenceContext = { canonical, references:references.filter(r=>r.day>=beforeMonth && r.day<forecastEnd), referenceRevision, positions: priorSequence.positions, missedLessons: priorSequence.missedLessons, cycleFirstDays: priorSequence.cycleFirstDays, firstLessonTimes: priorSequence.firstLessonTimes, cycleStarts:cycleStarts.filter(r=>r.day>=beforeMonth && r.day<end.toISOString().slice(0,10)) };
-    const makeupBookings = [...priorAttendance.docs, ...attendance.docs].map(d => d.data()).filter(r => ['makeup', 'makeup_reserved'].includes(r.status) && r.relatedDay).map(r => ({studentId:r.studentId, day:r.day, relatedDay:r.relatedDay}));
+    const makeupBookings = [...priorAttendance.docs, ...attendance.docs].flatMap(d => {const r=d.data() as Attendance;return [...(['makeup','makeup_reserved'].includes(r.status||'')&&r.relatedDay?[{studentId:r.studentId,day:r.day,relatedDay:r.relatedDay}]:[]),...(r.additionalMakeups||[]).filter(m=>m.status==='makeup').map(m=>({studentId:r.studentId,day:r.day,relatedDay:m.relatedDay,additionalId:m.id}))];});
     const unpaidCycleKeys = [...new Set(priorAttendance.docs.map(d=>d.data()).filter(r=>r.status==='present' && r.unpaidCycleStart).map(r=>`${r.studentId}_${r.unpaidCycleStart}`))];
     return Response.json({ makeupBookings, cancelledInvoiceKeys:invoiceRows.filter(i=>i.status==='cancelled'&&(i.lessonDate||i.cycleStart)).map(i=>`${i.studentId}_${i.lessonDate||i.cycleStart}`), unpaidCycleKeys, ...(revision ? { revision } : {}), day, sequenceContext, legacyAttendance: allLegacy.filter(r=>r.day.startsWith(`${month}-`)), configured: noticeConfigured(), students: students.docs.flatMap<Snapshot['students'][number]>(d => {
       const raw = d.data(); const base = { phoneUpdatedAt:raw.phoneUpdatedAt || '', courseUpdatedAt:raw.courseUpdatedAt || '', name: raw.name || '학생', phone: raw.phone || '', ...(raw.lifecycle ? { lifecycle: raw.lifecycle } : {}) };
@@ -145,6 +145,7 @@ export async function POST(request: Request) {
       case 'manageCourse': await service.manageCourse(input,actor); return Response.json({ok:true});
       case 'configure': return Response.json({ok:true,changes:await service.configure(input, actor)});
       case 'recordAttendanceRange': return Response.json({ok:true,changes:await service.recordAttendanceRange(input,actor)});
+      case 'saveAdditionalMakeups': await service.saveAdditionalMakeups(input,actor); return Response.json({ok:true});
       case 'recordAttendance': {
         const changes=await service.recordAttendance(input, actor);
         after(async()=>{try{await processNotices();}catch{console.error('Notification worker failed');}});
@@ -173,3 +174,4 @@ export async function POST(request: Request) {
     return response;
   } catch (error) { return failure(error); }
 }
+

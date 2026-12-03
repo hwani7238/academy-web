@@ -19,12 +19,14 @@ export function makeupSourceOptions(data: Snapshot, studentId: string, makeupDay
     } else options.delete(row.day);
   }
   for (const day of canonical?.seed.deferredDays || []) options.delete(day);
-  const bookings = new Map((data.makeupBookings || []).filter(r => r.studentId === studentId).map(r => [r.day, r.relatedDay]));
+  const bookings = new Map((data.makeupBookings || []).filter(r => r.studentId === studentId).map(r => [`${r.day}_${r.additionalId||''}`, r]));
   for (const row of records.values()) {
-    if (['makeup', 'makeup_reserved'].includes(row.status || '')) bookings.set(row.day, row.relatedDay);
-    else bookings.delete(row.day);
+    for(const [key,booking] of bookings)if(booking.day===row.day)bookings.delete(key);
+    if (['makeup', 'makeup_reserved'].includes(row.status || '')) bookings.set(`${row.day}_`, row);
+    for(const extra of row.additionalMakeups||[])if(extra.status==='makeup')bookings.set(`${row.day}_${extra.id}`,{studentId,day:row.day,relatedDay:extra.relatedDay,additionalId:extra.id} as {studentId:string;day:string;relatedDay:string;additionalId:string});
   }
-  for (const [day, source] of bookings) if (day !== makeupDay && source) options.delete(source);
+  for (const booking of bookings.values()) if ((booking.day !== makeupDay || booking.additionalId) && booking.relatedDay) options.delete(booking.relatedDay);
   options.delete(makeupDay);
   return [...options.values()].sort((a, b) => b.day.localeCompare(a.day));
 }
+
