@@ -19,7 +19,7 @@ export type SequenceContext = {
   firstLessonTimes?: Record<string, string>;
   cycleStarts: { studentId: string; day: string }[];
 };
-type RecordRow = Pick<Attendance, 'studentId' | 'day' | 'units' | 'status' | 'relatedDay' | 'range' | 'passAllocations' | 'additionalMakeups'> & Partial<Pick<Attendance, 'at'>>;
+type RecordRow = Pick<Attendance, 'studentId' | 'day' | 'units' | 'status' | 'relatedDay' | 'range' | 'passAllocations' | 'additionalMakeups' | 'additionalOnly'> & Partial<Pick<Attendance, 'at'>> & {projected?:boolean};
 type Legacy = NonNullable<Snapshot['legacyAttendance']>[number];
 
 // Display-only chronology: neither payments nor current balances rewrite old lessons.
@@ -30,7 +30,7 @@ export function attendanceSequence(accounts: Pick<Account, 'id' | 'planUnits' | 
   const projections = new Map(Object.entries(context?.canonical||{}).map(([id,c])=>{
     const a=accounts.find(a=>a.id===id) as Account;
     const combined=new Map(c.records.map(r=>[r.day,r]));
-    for(const r of records.filter(r=>r.studentId===id))combined.set(r.day,{...combined.get(r.day),...r,id:combined.get(r.day)?.id||`preview_${id}_${r.day}`,projected:!combined.has(r.day)} as Attendance);
+    for(const r of records.filter(r=>r.studentId===id))combined.set(r.day,{...combined.get(r.day),...r,id:combined.get(r.day)?.id||`preview_${id}_${r.day}`,projected:r.projected??!combined.has(r.day)} as Attendance);
     const projection = projectLessonLedger(a,c.seed,[...combined.values()],c.invoices,c.today);
     // The invoice belongs to this pass, even when class starts later than its contract date.
     const paidIds = new Set(c.invoices.filter(i=>i.studentId===id && receiptComplete(i)).map(i=>i.id));
@@ -148,7 +148,7 @@ export function attendanceSequence(accounts: Pick<Account, 'id' | 'planUnits' | 
     if (original || row.fallback) labels.set(row.key, original || row.fallback!);
   }
   for(const row of records)for(const extra of row.additionalMakeups||[]){
-    if(extra.status!=='makeup')continue;
+    if(extra.status==='cancelled')continue;
     const key=additionalMakeupKey(row,extra.id);
     const label=projections.get(row.studentId)?.labels[key]||missedLessons[`${row.studentId}_${extra.relatedDay}`]||labels.get(`${row.studentId}_${extra.relatedDay}`);
     if(label)labels.set(key,label);

@@ -18,7 +18,7 @@ export type TeacherAttendanceData = { day: string; checkedAt: string; arrivals: 
 type RecordData = Record<string, unknown>;
 // Use an allowlist: financial fields, phone numbers and notes never enter this DTO.
 export function teacherArrival(id: string, row: RecordData, account: RecordData | undefined, owner: RecordData | undefined, day: string): TeacherArrival | null {
-  if (row.day !== day || !['kiosk','teacher','manual'].includes(String(row.source)) || !['present', 'makeup'].includes(String(row.status || 'present'))) return null;
+  if (row.day !== day || !['kiosk','teacher','manual'].includes(String(row.source)) || !(['present','makeup'].includes(String(row.status||'present'))||(Array.isArray(row.additionalMakeups)&&row.additionalMakeups.some(m=>m.status==='makeup')))) return null;
   if (!account || !owner) return null;
   const instruments = Array.isArray(owner.instruments) ? owner.instruments : [];
   const subject = typeof account.subject === 'string' && account.subject
@@ -31,7 +31,7 @@ export function teacherArrival(id: string, row: RecordData, account: RecordData 
   const timestamp = typeof row.arrivalAt === 'string' && row.arrivalAt || row.source !== 'manual' && typeof row.at === 'string' && row.at || '';
   const date = new Date(timestamp);
   const arrivalAt = Number.isFinite(date.getTime()) && koreaDay(date) === day ? date.toISOString() : '';
-  return { id, studentId: String(row.studentId || ''), updatedAt: String(row.updatedAt || ''), source: row.source === 'manual' ? 'manual' : row.source === 'teacher' ? 'teacher' : 'kiosk', name: String(owner.name || account.name || '학생').split(' · ')[0], course: label, arrivalAt, status: row.status === 'makeup' ? 'makeup' : 'present' };
+  return { id, studentId: String(row.studentId || ''), updatedAt: String(row.updatedAt || ''), source: row.source === 'manual' ? 'manual' : row.source === 'teacher' ? 'teacher' : 'kiosk', name: String(owner.name || account.name || '학생').split(' · ')[0], course: label, arrivalAt, status: row.status === 'makeup' || !['present','makeup'].includes(String(row.status||'present')) ? 'makeup' : 'present' };
 }
 
 export type TeacherStudent = { id: string; name: string; course: string; attended: boolean };

@@ -9,15 +9,15 @@ export function attendanceForecastSequence(
   accounts: Account[], records: Attendance[], legacy: NonNullable<Snapshot['legacyAttendance']>,
   context: Snapshot['sequenceContext'], dates: string[], today: string,
 ) {
-  const occupied = new Set([...records, ...legacy.filter(r=>!context?.canonical?.[r.studentId]||r.day<context.canonical[r.studentId].seed.from), ...(context?.references || []).filter(r=>!context?.canonical?.[r.studentId])].map(row => `${row.studentId}_${row.day}`));
+  const occupied = new Set([...records.filter(r=>!r.additionalOnly), ...legacy.filter(r=>!context?.canonical?.[r.studentId]||r.day<context.canonical[r.studentId].seed.from), ...(context?.references || []).filter(r=>!context?.canonical?.[r.studentId])].map(row => `${row.studentId}_${row.day}`));
   // A later month's snapshot contains only that month's visible attendance.
   // Keep earlier ledger records authoritative when projecting from today, so a
   // saved pause cannot be replaced by a synthetic present lesson at month end.
   for (const [studentId, ledger] of Object.entries(context?.canonical || {})) {
-    for (const row of [...ledger.records, ...(ledger.seed.history || [])]) occupied.add(`${studentId}_${row.day}`);
+    for (const row of [...ledger.records, ...(ledger.seed.history || [])]) if(!row.additionalOnly)occupied.add(`${studentId}_${row.day}`);
     for (const day of ledger.seed.deferredDays || []) occupied.add(`${studentId}_${day}`);
   }
-  const projected: Pick<Attendance, 'studentId' | 'day' | 'units' | 'status'>[] = [];
+  const projected: (Pick<Attendance, 'studentId' | 'day' | 'units' | 'status'> & {projected:true})[] = [];
   for (const account of accounts) {
     if (!account.active || !account.schedule) continue;
     // Include the unseen portion of a pending pass when viewing a later month.
@@ -28,7 +28,7 @@ export function attendanceForecastSequence(
     }
     for (const day of [...previewDates].sort()) {
       if (day < '2026-10-01' || day < today || occupied.has(`${account.id}_${day}`) || !plannedLesson(account.schedule, day)) continue;
-      projected.push({ studentId: account.id, day, units: 1, status: 'present' });
+      projected.push({ studentId: account.id, day, units: 1, status: 'present', projected:true });
     }
   }
   const recorded = new Set([...records, ...legacy].map(row => `${row.studentId}_${row.day}`));
@@ -74,3 +74,4 @@ export function attendanceForecast(
 ) {
   return attendanceForecastSequence(...args).forecast;
 }
+

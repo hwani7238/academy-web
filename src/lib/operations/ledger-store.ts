@@ -101,8 +101,9 @@ export function ledgerDatabase():Firestore{
      const bindings=projection.assignments[row.id];if(!bindings?.length)continue;
      const allocation=bindings.map(b=>{const p=projection.passes.find(p=>p.id===b.passId);return {passId:b.passId,units:1,firstOrdinal:b.ordinal,passUnits:p?.units||0};});
      const patch={passId:bindings[0].passId,passAllocations:bindings.length>1?allocation:[]};
-     if(row.passId!==patch.passId||JSON.stringify(row.passAllocations||[])!==JSON.stringify(patch.passAllocations))writes.push({kind:'update',ref:db.doc(`opsAttendance/${row.id}`),data:{...patch,updatedAt:stamp}});
-     mergedAttendance.push({...row,...patch});
+     const allocationChanged=row.passId!==patch.passId||JSON.stringify(row.passAllocations||[])!==JSON.stringify(patch.passAllocations);
+     if(allocationChanged)writes.push({kind:'update',ref:db.doc(`opsAttendance/${row.id}`),data:{...patch,updatedAt:stamp}});
+     mergedAttendance.push({...row,...patch,...(allocationChanged?{updatedAt:stamp}:{})});
     }
     const current=projection.passes.find(p=>p.id===projection.currentPassId)!;
     const open=invoices.filter(i=>i.status==='open'&&i.paid<i.amount).sort((a,b)=>(a.lessonDate||'9999').localeCompare(b.lessonDate||'9999'))[0];

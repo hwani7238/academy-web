@@ -23,7 +23,7 @@ export async function closeNightlyAttendance(units: 0 | 1) {
       db.collection('opsAccounts').where('active', '==', true).get(),
       db.collection('opsAttendance').where('day', '==', day).get(),
     ]);
-    const recordedIds = new Set(recorded.docs.map(row => row.data().studentId));
+    const recordedIds = new Set(recorded.docs.filter(row=>!row.data().additionalOnly||(row.data().additionalMakeups||[]).some((m:{status:string})=>m.status==='makeup')).map(row => row.data().studentId));
     const candidates = accounts.docs.map(row => ({ ...row.data(), id: row.id }) as Account)
       .filter(account => !recordedIds.has(account.id) && plannedLesson(account.schedule, day));
     let cancelled = 0, skipped = 0, next = 0;
@@ -51,3 +51,4 @@ export async function closeNightlyAttendance(units: 0 | 1) {
     throw error;
   }
 }
+

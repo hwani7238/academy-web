@@ -17,6 +17,7 @@ export type LedgerEvidence = { sheet?:LedgerSheetSource; account:Account; attend
  * Unapplied spreadsheet suggestions cannot alter the live review projection. */
 export function buildCanonicalCourseLedger(e:LedgerEvidence,seed:LessonLedgerSeed,today:string):CourseLedger {
  const p=projectLessonLedger(e.account,seed,e.attendance,e.invoices,today),issues=[...p.issues];
+ const completedSources=new Set(expandAdditionalMakeups([...new Map([...(seed.history||[]),...e.attendance].map(r=>[r.day,r])).values()]).filter(r=>r.status==='makeup'&&r.day<=today).map(r=>r.relatedDay));
  const passes:CoursePass[]=p.passes.map(pass=>{
   const invoice=e.invoices.find(i=>i.id===pass.invoiceId&&i.status!=='cancelled');
   const receipts=invoice?e.payments.filter(r=>r.invoiceId===invoice.id&&r.studentId===e.account.id&&!r.cancelledAt):[];
@@ -24,7 +25,7 @@ export function buildCanonicalCourseLedger(e:LedgerEvidence,seed:LessonLedgerSee
   if(uncertain)issues.push(`${pass.start}: 청구와 실제 수납 연결 확인 필요`);
   const slots:LessonSlot[]=Array.from({length:pass.units},(_,n)=>{
    const slot=pass.slots.find(s=>s.ordinal===n+1);
-   return {ordinal:n+1,originDay:slot?.day||'',attendanceIds:slot?.attendanceIds||[],makeupDays:slot?.makeupDays||[],state:!slot?'unused':slot.projected||slot.day>today?'scheduled':slot.reserved&&!slot.makeupDays.length?'makeup-due':'completed',charged:slot?.charged||0,imported:!!slot?.attendanceIds.some(id=>id.startsWith('sheet_'))};
+   return {ordinal:n+1,originDay:slot?.day||'',attendanceIds:slot?.attendanceIds||[],makeupDays:slot?.makeupDays||[],state:!slot?'unused':slot.projected||slot.day>today?'scheduled':slot.reserved&&!completedSources.has(slot.day)?'makeup-due':'completed',charged:slot?.charged||0,imported:!!slot?.attendanceIds.some(id=>id.startsWith('sheet_'))};
   });
   return {id:pass.id,start:pass.start,units:pass.units,invoiceId:pass.invoiceId,amount:pass.amount,paid:invoice?.paid||0,paymentStatus:uncertain||!invoice?'review':receiptComplete(invoice)?'paid':invoice.paid?'partial':'unpaid',receiptIds:receipts.map(r=>r.id),slots,regularRemaining:pass.remaining,makeupOutstanding:slots.filter(s=>s.state==='makeup-due').length};
  });

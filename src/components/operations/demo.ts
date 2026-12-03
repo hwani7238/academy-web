@@ -158,20 +158,28 @@ export function demoAction(current: Snapshot, input: Record<string, unknown>): {
     const changes=rangeAttendance(input,account,data.attendance.filter(r=>r.studentId===account.id),new Set((data.legacyAttendance||[]).filter(r=>r.studentId===account.id).map(r=>r.day)),at);
     const ids=new Set(changes.map(r=>r.id));data.attendance=[...data.attendance.filter(r=>!ids.has(r.id)),...changes];
   } else if (input.action === 'saveAdditionalMakeups') {
-    const row=data.attendance.find(r=>r.studentId===input.studentId&&r.day===input.day);
-    if(!account||!row||!['present','makeup'].includes(row.status||'present')||row.day>seoulDay())throw Error('실제 출석이 있는 날짜에 추가해주세요.');
-    if(row.updatedAt!==input.expectedUpdatedAt)throw Error('출결이 변경됐습니다. 창을 다시 열어주세요.');
+    if(!account)throw Error('수강 설정을 확인해주세요.');
+    const day=validDay(input.day),status=input.status==='makeup_reserved'?'makeup_reserved':'makeup';
+    let row=data.attendance.find(r=>r.studentId===input.studentId&&r.day===day);
+    if(!input.cancelId&&(input.completeId||status==='makeup')&&day>seoulDay())throw Error('미래 날짜는 예약만 할 수 있습니다.');
+    if((row?.updatedAt||'')!==(input.expectedUpdatedAt||''))throw Error('출결이 변경됐습니다. 창을 다시 열어주세요.');
+    if(!row){row={id:`${account.id}_${day}`,studentId:account.id,name:account.name,day,status:'cancelled',units:0,note:'',source:'manual',at,updatedAt:at,additionalOnly:true};data.attendance.push(row);}
     row.additionalMakeups ||= [];
-    if(input.cancelId){const extra=row.additionalMakeups.find(m=>m.id===input.cancelId&&m.status==='makeup');if(!extra)throw Error('보강을 다시 확인해주세요.');extra.status='cancelled';extra.updatedAt=at;account.remaining+=extra.balanceUnits;}
+    const allocation=(sourceDay:string,exclude='')=>{
+      const source=data.attendance.find(r=>r.studentId===account.id&&r.day===sourceDay);
+      if(sourceDay===day||!source||!['absent','travel','sick','late_cancel'].includes(source.status||''))throw Error('원수업의 결석 기록을 확인해주세요.');
+      if(data.attendance.some(r=>r.studentId===account.id&&((['makeup','makeup_reserved'].includes(r.status||'')&&r.relatedDay===sourceDay)||r.additionalMakeups?.some(m=>m.id!==exclude&&m.status!=='cancelled'&&m.relatedDay===sourceDay))))throw Error('이미 예약되었거나 완료된 보강입니다.');
+      const units=source.units>0?0:1;return {units,balanceUnits:account.currentPassStart&&sourceDay<account.currentPassStart?0:units};
+    };
+    if(input.cancelId){const extra=row.additionalMakeups.find(m=>m.id===input.cancelId&&m.status!=='cancelled');if(!extra)throw Error('보강을 다시 확인해주세요.');account.remaining+=extra.status==='makeup'?extra.balanceUnits:0;extra.status='cancelled';extra.updatedAt=at;}
+    else if(input.completeId){const extra=row.additionalMakeups.find(m=>m.id===input.completeId&&m.status==='makeup_reserved');if(!extra)throw Error('보강 예약을 다시 확인해주세요.');Object.assign(extra,allocation(extra.relatedDay,extra.id),{status:'makeup',at,updatedAt:at});account.remaining-=extra.balanceUnits;}
     else{
+      if(status==='makeup'&&!['present','makeup'].includes(row.status||'present'))throw Error('실제 출석이 있는 날짜에 추가해주세요.');
       const days=Array.isArray(input.relatedDays)?input.relatedDays.map(validDay):[];
       if(!days.length||days.length>10||new Set(days).size!==days.length)throw Error('보강 횟수와 원수업 날짜를 확인해주세요.');
-      for(const [index,day] of days.entries()){
-        const source=data.attendance.find(r=>r.studentId===account.id&&r.day===day);
-        if(day===row.day||!source||!['absent','travel','sick','late_cancel'].includes(source.status||''))throw Error('원수업의 결석 기록을 확인해주세요.');
-        if(data.attendance.some(r=>r.studentId===account.id&&((['makeup','makeup_reserved'].includes(r.status||'')&&r.relatedDay===day)||r.additionalMakeups?.some(m=>m.status==='makeup'&&m.relatedDay===day))))throw Error('이미 예약되었거나 완료된 보강입니다.');
-        const units=source.units>0?0:1,balanceUnits=account.currentPassStart&&day<account.currentPassStart?0:units;
-        row.additionalMakeups.push({id:`${input.requestId}_${index}`,relatedDay:day,units,balanceUnits,status:'makeup',at,updatedAt:at});account.remaining-=balanceUnits;
+      for(const [index,sourceDay] of days.entries()){
+        const charge=allocation(sourceDay),{units,balanceUnits}=status==='makeup'?charge:{units:0,balanceUnits:0};
+        row.additionalMakeups.push({id:`${input.requestId}_${index}`,relatedDay:sourceDay,units,balanceUnits,status,at,updatedAt:at});account.remaining-=balanceUnits;
       }
     }
     row.updatedAt=at;account.updatedAt=at;
@@ -194,7 +202,7 @@ export function demoAction(current: Snapshot, input: Record<string, unknown>): {
     account.updatedAt=at;
     data.attendance = data.attendance.filter(a => a.id !== id);
     data.attendance.push({ ...old, ...values,...(passId?{passId}:{}), id, studentId: account.id, name: account.name, at: old?.at || at, source: old?.source || 'manual', updatedAt: at });
-    delete data.attendance[data.attendance.length-1].range;
+    delete data.attendance[data.attendance.length-1].range; delete data.attendance[data.attendance.length-1].additionalOnly;
     if (account.remaining <= 0 && values.units > (old?.units || 0)) invoice(account);
     if (account.remaining > 0 && values.units < (old?.units || 0)) { const open = data.invoices.find(i => i.id === account.openInvoiceId); if (open?.status==='open' && !open.reservedPass) Object.assign(open,invoiceReviewPatch({kind:values.status==='cancelled'?'attendance_cancelled':'attendance_changed',day:values.day,beforeRemaining,afterRemaining:account.remaining},at)); }
   } else if (input.action === 'demoCheckIn') {

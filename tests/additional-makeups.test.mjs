@@ -149,3 +149,69 @@ test('later regular edits preserve extra makeup identity and separate calendar l
  const monthly=s.load('integrity-review').monthlyReview([{account,attendance:[row],invoices:[],payments:[],references:[],legacy:[]}],'2026-10','stamp');
  assert.equal(monthly.attendanceCount,1);assert.equal(monthly.chargedUnits,3);
 });
+
+test('future additional reservation preserves balances, unpaid/paid invoices and regular forecasts',async()=>{
+ const s=await fixture(),before=structuredClone(s.records),day='2099-01-05';
+ s.records.get('opsAccounts/v2').schedule={rules:[{start:'2026-10-01',weekdays:[1,2,3,4,5,6,0]}],moves:[]};
+ const input=s.request(['2026-10-06'],{day,status:'makeup_reserved',requestId:'future',expectedUpdatedAt:''});
+ await s.service.saveAdditionalMakeups(input,'owner');
+ const row=s.records.get('opsAttendance/v2_'+day),a=s.records.get('opsAccounts/v2'),saved=s.records.get('opsCourseLedgers/v2');
+ assert.equal(row.status,'cancelled');assert.equal(row.additionalOnly,true);assert.equal(row.units,0);assert.equal(row.additionalMakeups[0].status,'makeup_reserved');assert.equal(row.additionalMakeups[0].units,0);assert.equal(a.remaining,1);assert.equal(a.currentMakeups,1);
+ for(const key of ['opsInvoices/a','opsInvoices/b','opsPayments/original'])assert.deepEqual(s.records.get(key),before.get(key));
+ const records=[...s.records.values()].filter(r=>r.studentId==='v2'&&r.day),invoices=[s.records.get('opsInvoices/a'),s.records.get('opsInvoices/b')];
+ const view=s.load('attendance-forecast').attendanceForecastSequence([a],records,[],{positions:{},canonical:{v2:{seed:saved.seed,records,invoices,today:day}}},[day],day);
+ assert.equal(view.forecast.get('v2_'+day),'4');assert.equal(view.sequence.labels.get(s.load('additional-makeups').additionalMakeupKey(row,row.additionalMakeups[0].id)),'2');
+ assert.equal(s.load('daily-checkins').dailyCheckins([row],day).length,0);
+ await assert.rejects(s.service.saveAdditionalMakeups({...input,requestId:'early-complete',completeId:row.additionalMakeups[0].id,expectedUpdatedAt:row.updatedAt},'owner'),/실제 수업한/);
+ await s.service.saveAdditionalMakeups({...input,requestId:'future-cancel',cancelId:row.additionalMakeups[0].id,expectedUpdatedAt:row.updatedAt},'owner');
+ assert.equal(s.records.get('opsAccounts/v2').remaining,1);assert.equal(s.records.get('opsAttendance/v2_'+day).additionalMakeups[0].status,'cancelled');
+});
+test('reservation on regular attendance completes exactly once without changing its regular ordinal',async()=>{
+ const s=await fixture();await s.service.saveAdditionalMakeups(s.request(['2026-10-06'],{status:'makeup_reserved'}),'owner');
+ let row=s.records.get('opsAttendance/v2_2026-10-07');assert.equal(row.units,1);assert.equal(row.status,'present');assert.equal(s.records.get('opsAccounts/v2').currentMakeups,1);
+ const report=await s.load('course-ledger-service').readCourseLedgerEvidence('v2');const ledger=s.load('course-ledger').buildCanonicalCourseLedger(report,s.records.get('opsCourseLedgers/v2').seed,'2026-10-07');assert.equal(ledger.passes.find(p=>p.id==='b').slots[1].state,'makeup-due');
+ await assert.rejects(s.service.saveAdditionalMakeups(s.request(['2026-10-06'],{requestId:'dup'}),'owner'),/이미/);
+ await assert.rejects(s.service.recordAttendance({studentId:'v2',day:'2026-10-09',status:'makeup_reserved',units:0,relatedDay:'2026-10-06'},'owner'),/이미/);
+ const input=s.request([],{requestId:'complete',completeId:row.additionalMakeups[0].id});await s.service.saveAdditionalMakeups(input,'owner');
+ row=s.records.get('opsAttendance/v2_2026-10-07');assert.equal(row.additionalMakeups[0].status,'makeup');assert.equal(row.additionalMakeups[0].units,1);assert.equal(row.units,1);assert.equal(s.records.get('opsAccounts/v2').remaining,1);assert.equal(s.records.get('opsAccounts/v2').currentMakeups,0);
+ const saved=structuredClone(s.records);await s.service.saveAdditionalMakeups(input,'owner');assert.deepEqual(s.records,saved);
+ await assert.rejects(s.service.saveAdditionalMakeups(s.request([],{requestId:'complete-again',completeId:row.additionalMakeups[0].id}),'owner'),/완료할 보강 예약/);
+});
+test('extra reservation can complete before regular attendance without inventing regular attendance',async()=>{
+ const s=await fixture(),day='2026-10-08';
+ await s.service.saveAdditionalMakeups(s.request(['2026-10-06'],{day,status:'makeup_reserved',expectedUpdatedAt:''}),'owner');
+ let row=s.records.get('opsAttendance/v2_'+day);assert.equal(s.load('daily-checkins').dailyCheckins([row],day).length,0);
+ await s.service.saveAdditionalMakeups(s.request([],{day,requestId:'complete-only',completeId:row.additionalMakeups[0].id,expectedUpdatedAt:row.updatedAt}),'owner');
+ row=s.records.get('opsAttendance/v2_'+day);assert.equal(row.status,'cancelled');assert.equal(row.units,0);assert.equal(s.load('daily-checkins').dailyCheckins([row],day).length,1);
+ const result=await s.service.recordAttendance({studentId:'v2',day,status:'present',units:1,expectedUpdatedAt:row.updatedAt},'owner');
+ for(const returned of result?.attendance||[])assert.equal(returned.updatedAt,s.records.get('opsAttendance/'+returned.id).updatedAt,'returned revision must match the saved row so the next click can complete a booking');
+ row=s.records.get('opsAttendance/v2_'+day);assert.equal(row.additionalOnly,undefined);assert.equal(row.additionalMakeups[0].status,'makeup');assert.equal(row.units,1);assert.equal(s.records.get('opsAccounts/v2').remaining,0);
+});
+test('normal kiosk arrival never automatically completes an additional reservation',async()=>{
+ const s=await fixture(),day=s.load('model').seoulDay();
+ await s.service.saveAdditionalMakeups(s.request(['2026-10-06'],{day,status:'makeup_reserved',expectedUpdatedAt:''}),'owner');
+ await s.service.checkIn('v2','1234','device');
+ const row=s.records.get('opsAttendance/v2_'+day);assert.equal(row.status,'present');assert.equal(row.units,1);assert.equal(row.additionalMakeups[0].status,'makeup_reserved');assert.equal(row.additionalMakeups[0].units,0);
+ assert.equal(s.load('daily-checkins').dailyCheckins([row],day).length,1);
+});
+test('completion rechecks source charging changed after reservation, so it never charges twice',async()=>{
+ const s=await fixture();await s.service.saveAdditionalMakeups(s.request(['2026-10-06'],{status:'makeup_reserved'}),'owner');
+ const original=s.records.get('opsAttendance/v2_2026-10-06');
+ await s.service.recordAttendance({studentId:'v2',day:original.day,status:'absent',units:1,expectedUpdatedAt:original.updatedAt},'owner');
+ const row=s.records.get('opsAttendance/v2_2026-10-07');await s.service.saveAdditionalMakeups(s.request([],{requestId:'charged-complete',completeId:row.additionalMakeups[0].id}),'owner');
+ assert.equal(s.records.get('opsAttendance/v2_2026-10-07').additionalMakeups[0].units,0);assert.equal(s.records.get('opsAccounts/v2').remaining,1);
+});
+
+test('legacy booking has no deduction, completion deducts once, and cancellation restores it',async()=>{
+ const s=await fixture();s.records.delete('opsCourseLedgers/v2');delete s.records.get('opsAccounts/v2').ledgerVersion;
+ await s.service.saveAdditionalMakeups(s.request(['2026-10-06'],{status:'makeup_reserved'}),'owner');assert.equal(s.records.get('opsAccounts/v2').remaining,1);
+ let row=s.records.get('opsAttendance/v2_2026-10-07');await s.service.saveAdditionalMakeups(s.request([],{completeId:row.additionalMakeups[0].id,requestId:'finish'}),'owner');assert.equal(s.records.get('opsAccounts/v2').remaining,0);
+ row=s.records.get('opsAttendance/v2_2026-10-07');await s.service.saveAdditionalMakeups(s.request([],{cancelId:row.additionalMakeups[0].id,requestId:'undo'}),'owner');assert.equal(s.records.get('opsAccounts/v2').remaining,1);
+});
+test('nightly regular closure preserves an additional reservation without completing it',async()=>{
+ const s=await fixture(),day=s.load('model').seoulDay();
+ s.records.get('opsAccounts/v2').schedule={rules:[{start:'2026-10-01',weekdays:[0,1,2,3,4,5,6]}],moves:[]};
+ await s.service.saveAdditionalMakeups(s.request(['2026-10-06'],{day,status:'makeup_reserved',expectedUpdatedAt:''}),'owner');
+ await s.service.recordAttendance({studentId:'v2',day,status:'late_cancel',units:1,note:'close'},'system','scheduled-close');
+ const row=s.records.get('opsAttendance/v2_'+day);assert.equal(row.status,'late_cancel');assert.equal(row.units,1);assert.equal(row.additionalOnly,undefined);assert.equal(row.additionalMakeups[0].status,'makeup_reserved');assert.equal(row.additionalMakeups[0].units,0);
+});

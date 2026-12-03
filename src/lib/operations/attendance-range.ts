@@ -27,6 +27,7 @@ export function rangeAttendance(input: Record<string, unknown>, student: {id:str
     }
     if (old && ((!cancel && old.updatedAt !== (revisions[day] || '')) || (cancel && revisions[day] !== undefined && old.updatedAt !== revisions[day]))) throw Error(`${day} 기록이 변경됐습니다. 창을 닫고 다시 확인해주세요.`);
     const row: Attendance = {...old,id:`${student.id}_${day}`,studentId:student.id,name:student.name,day,at:old?.at || stamp,updatedAt:stamp,source:old?.source || 'manual',units:0,status:cancel?'cancelled':input.status as typeof RANGE_STATUSES[number],note:cancel?(old?.note || ''):note,relatedDay:''};
+    delete row.additionalOnly;
     if (cancel) delete row.range;
     else row.range = {id:input.rangeId,start:days[0],end:days[days.length-1]};
     changes.push(row);

@@ -163,3 +163,10 @@ test('drum staff see scheduled, manual and makeup drum arrivals alongside piano,
  const roster=await(await s.call('drum','?roster=1')).json();assert.equal(roster.students.length,2);assert.equal(roster.students.find(r=>r.id==='drum').attended,true);assert.equal(roster.students.find(r=>r.id==='piano').attended,false);assert.doesNotMatch(JSON.stringify(result),/secret|phone/);
  s.records.get('users/drum').status='pending';const before=s.reads.length;assert.equal((await s.call('drum')).status,403);assert.equal(s.reads.length,before);
 });
+
+test('extra reservations stay waiting on teacher screen and count only after explicit completion',async()=>{
+ const s=setup(),id='extra';s.records.set('opsAccounts/'+id,{name:'학생',subject:'피아노',active:true});s.records.set('students/'+id,{name:'학생',instruments:['피아노']});
+ const row={studentId:id,day:s.day,status:'cancelled',source:'manual',additionalMakeups:[{id:'booking',status:'makeup_reserved',units:0}]};s.records.set('opsAttendance/'+id,row);
+ let data=await (await s.call('piano')).json();assert.equal(data.arrivals.length,0);assert.equal(data.waiting.length,1);
+ row.additionalMakeups[0].status='makeup';data=await (await s.call('piano')).json();assert.equal(data.arrivals.length,1);assert.equal(data.arrivals[0].status,'makeup');assert.equal(data.waiting.length,0);assert.ok(!JSON.stringify(data).includes('additionalMakeups'));
+});

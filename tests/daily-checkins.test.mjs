@@ -7,7 +7,8 @@ const exported = {};
 const code = ts.transpileModule(fs.readFileSync('src/lib/operations/daily-checkins.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS },
 }).outputText;
-new Function('exports', code)(exported);
+const helpers={};new Function('exports',ts.transpileModule(fs.readFileSync('src/lib/operations/additional-makeups.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText)(helpers);
+new Function('require','exports', code)(()=>helpers,exported);
 const { dailyCheckins } = exported;
 
 test('daily attendance includes completed manual lessons but excludes leave, reservations and cancelled check-ins', () => {
@@ -27,4 +28,11 @@ test('daily attendance includes completed manual lessons but excludes leave, res
   assert.equal(dailyCheckins([{...rows[2], arrivalAt: `${day}T05:00:00Z`}], day)[0].source, 'manual');
   assert.deepEqual(dailyCheckins([row('reserved','manual','makeup_reserved',0)],day),[]);
   assert.equal(dailyCheckins([row('older-kiosk', 'kiosk', undefined)], day).length, 1);
+});
+
+test('additional bookings never count as arrival; actual extra completion counts once',()=>{
+ const row={id:'a',day:'2026-12-03',status:'cancelled',source:'manual',additionalOnly:true,units:0,additionalMakeups:[{status:'makeup_reserved',units:0}]};
+ assert.equal(dailyCheckins([row],row.day).length,0);
+ assert.equal(dailyCheckins([{...row,status:'present',units:1}],row.day).length,1);
+ assert.equal(dailyCheckins([{...row,additionalMakeups:[{status:'makeup',units:1}]}],row.day).length,1);
 });

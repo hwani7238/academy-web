@@ -1,3 +1,4 @@
+import {hasCompletedAttendance} from '@/lib/operations/additional-makeups';
 import { validAttendanceDay } from '@/lib/attendance-date';
 import { dailyExpectedLessons } from '@/lib/operations/daily-roster';
 import type { Account, Attendance } from '@/lib/operations/model';
@@ -33,8 +34,8 @@ export async function GET(request: Request) {
     let day = today;
     if (!roster && params.has('day')) { try { day = validAttendanceDay(params.get('day')); } catch { throw new HttpError(400,'조회 날짜를 확인해주세요.'); } }
     const records = await db.collection('opsAttendance').where('day', '==', day)
-      .select('studentId','day','source','status','arrivalAt','at','updatedAt').get();
-    const candidates = day > today ? [] : records.docs.filter(doc => { const row = doc.data(); return ['kiosk','teacher','manual'].includes(row.source) && ['present','makeup'].includes(row.status || 'present'); });
+      .select('studentId','day','source','status','arrivalAt','at','updatedAt','additionalMakeups').get();
+    const candidates = day > today ? [] : records.docs.filter(doc => { const row = doc.data(); return ['kiosk','teacher','manual'].includes(row.source) && hasCompletedAttendance(row as Attendance); });
     const ids = [...new Set(candidates.map(doc=>doc.data().studentId).filter((id): id is string=>typeof id==='string' && /^[A-Za-z0-9_-]{1,160}$/.test(id)))];
     const fields = ['name','sourceStudentId','subject','displaySubject','attendanceGroup','active','schedule'];
     const activeAccounts = (await db.collection('opsAccounts').where('active','==',true).select(...fields).get()).docs;
@@ -89,4 +90,5 @@ export async function POST(request: Request) {
     throw new HttpError(400,'지원하지 않는 작업입니다.');
   } catch (error) { return failed(error); }
 }
+
 

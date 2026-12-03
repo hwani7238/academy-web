@@ -23,7 +23,7 @@ export function makeupSourceOptions(data: Snapshot, studentId: string, makeupDay
   for (const row of records.values()) {
     for(const [key,booking] of bookings)if(booking.day===row.day)bookings.delete(key);
     if (['makeup', 'makeup_reserved'].includes(row.status || '')) bookings.set(`${row.day}_`, row);
-    for(const extra of row.additionalMakeups||[])if(extra.status==='makeup')bookings.set(`${row.day}_${extra.id}`,{studentId,day:row.day,relatedDay:extra.relatedDay,additionalId:extra.id} as {studentId:string;day:string;relatedDay:string;additionalId:string});
+    for(const extra of row.additionalMakeups||[])if(extra.status!=='cancelled')bookings.set(`${row.day}_${extra.id}`,{studentId,day:row.day,relatedDay:extra.relatedDay,additionalId:extra.id} as {studentId:string;day:string;relatedDay:string;additionalId:string});
   }
   for (const booking of bookings.values()) if ((booking.day !== makeupDay || booking.additionalId) && booking.relatedDay) options.delete(booking.relatedDay);
   options.delete(makeupDay);

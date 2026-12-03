@@ -226,10 +226,10 @@ export async function configure(input: Record<string, unknown>, actor: string) {
 }
 // Read the missed lesson and all bookings inside the transaction so two screens
 // cannot reserve the same course/absence twice. Modern corrections override imports.
-async function makeupSource(tx: Transaction, db: Firestore, account: Account, day: string, relatedDay: string, attendanceId: string) {
+async function makeupSource(tx: Transaction, db: Firestore, account: Account, day: string, relatedDay: string, attendanceId: string, additionalId = '') {
   if (!relatedDay || relatedDay === day) throw Error('보강할 원래 수업일을 확인해주세요.');
   const records = await tx.get(db.collection('opsAttendance').where('studentId', '==', account.id));
-  if (records.docs.some(d => (d.id !== attendanceId && d.data().relatedDay === relatedDay && ['makeup','makeup_reserved'].includes(d.data().status)) || (d.data().additionalMakeups||[]).some((m:NonNullable<Attendance['additionalMakeups']>[number])=>m.status==='makeup'&&m.relatedDay===relatedDay))) throw Error('이 수업의 보강이 이미 예약되었거나 완료되었습니다. 기존 보강을 먼저 취소해주세요.');
+  if (records.docs.some(d => (d.id !== attendanceId && d.data().relatedDay === relatedDay && ['makeup','makeup_reserved'].includes(d.data().status)) || (d.data().additionalMakeups||[]).some((m:NonNullable<Attendance['additionalMakeups']>[number])=>m.id!==additionalId&&m.status!=='cancelled'&&m.relatedDay===relatedDay))) throw Error('이 수업의 보강이 이미 예약되었거나 완료되었습니다. 기존 보강을 먼저 취소해주세요.');
   const original = records.docs.find(d => d.data().day === relatedDay)?.data() as Attendance | undefined;
   if (original) {
     if (!['absent','travel','sick','late_cancel'].includes(original.status || '') || (original.range && !plannedLesson(account.schedule, relatedDay))) throw Error('원래 날짜의 결석·여행 기록을 확인해주세요.');
@@ -613,7 +613,7 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     // the write, so a concurrent check-in or schedule/lifecycle edit wins safely.
     if (policy === 'scheduled-close') {
       const skipped = { attendance: [] as Attendance[], accounts: [] as Account[], invoices: [] as Invoice[] };
-      if (previous.exists || !account?.active || values.day !== seoulDay() || !plannedLesson(account.schedule, values.day)) return skipped;
+      if ((previous.exists&&!old?.additionalOnly) || old?.additionalMakeups?.some(m=>m.status==='makeup') || !account?.active || values.day !== seoulDay() || !plannedLesson(account.schedule, values.day)) return skipped;
       const owner = await tx.get(db.doc(`students/${account.sourceStudentId || studentId}`));
       if (!owner.exists || enrollmentState(courseLifecycle(owner.data()!, studentId), values.day) !== 'active') return skipped;
       if (account.importId) {
@@ -624,7 +624,7 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     if (!account) throw new Error('먼저 수강 설정을 저장해주세요.');
     const currentInvoice = account.openInvoiceId ? await tx.get(db.doc(`opsInvoices/${account.openInvoiceId}`)) : null;
     if (old && Object.entries(values).every(([k,v]) => (old as unknown as Record<string, unknown>)[k] === v)) return { attendance:[old], accounts:[account], invoices: currentInvoice?.exists ? [{...currentInvoice.data(),id:currentInvoice.id} as Invoice] : [] };
-    if ((old?.updatedAt || '') !== (input.expectedUpdatedAt || '')) throw new Error('다른 화면에서 기록이 변경됐습니다. 새로고침 후 다시 확인해주세요.');
+    if (policy!=='scheduled-close' && (old?.updatedAt || '') !== (input.expectedUpdatedAt || '')) throw new Error('다른 화면에서 기록이 변경됐습니다. 새로고침 후 다시 확인해주세요.');
 
     if (values.status === 'makeup_reserved' || (values.status === 'makeup' && Boolean(values.relatedDay))) {
       if (values.status === 'makeup_reserved' && old && (old.units > 0 || ['present','makeup'].includes(old.status || 'present'))) throw Error('이미 출석한 날짜입니다. 출석 기록을 먼저 취소해주세요.');
@@ -637,7 +637,7 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     if(old?.additionalMakeups?.some(m=>m.status==='makeup')&&!['present','makeup'].includes(values.status))throw Error('같은 날 추가 보강이 있습니다. 추가 보강을 먼저 취소한 뒤 출결 상태를 바꿔주세요.');
     if(old&&(old.status!==values.status||old.units!==values.units)&&passRecords.some(r=>r.additionalMakeups?.some(m=>m.status==='makeup'&&m.relatedDay===values.day)))throw Error('이 수업에 연결된 추가 보강이 있습니다. 추가 보강을 먼저 취소한 뒤 원수업을 수정해주세요.');
     const edited:Attendance={...old,...values,id,studentId,name:account.name,source:old?.source||'manual',at:old?.at||stamp,updatedAt:stamp};
-    delete edited.range;
+    delete edited.range; delete edited.additionalOnly;
     const reconciliation=reconcileAttendance(account,passRows,passRecords,edited,stamp,invoiceId);
     if(reconciliation){
       for(const row of reconciliation.attendance)tx.set(db.doc(`opsAttendance/${row.id}`),row);
@@ -662,7 +662,7 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     const reviewPatch = review && currentInvoice?.data()?.status === 'open' && !currentInvoice.data()?.reservedPass ? invoiceReviewPatch({kind:values.status==='cancelled'?'attendance_cancelled':'attendance_changed',day:values.day,beforeRemaining:accountSnap.data()!.remaining,afterRemaining:remaining},stamp) : undefined;
     if (reviewPatch) tx.update(currentInvoice!.ref, reviewPatch);
     const attendance:Attendance={ ...old, ...values,...(pass.passId?{passId:pass.passId}:{}), id, studentId, name: account.name, source: old?.source || 'manual', at: old?.at || stamp, updatedAt: stamp };
-    delete attendance.range;
+    delete attendance.range; delete attendance.additionalOnly;
     const updatedAccount={...account,remaining,openInvoiceId,updatedAt:stamp};
     tx.set(ref, attendance);
     tx.update(accountRef, { ...account, remaining, openInvoiceId, updatedAt: stamp });
@@ -674,42 +674,59 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
   });
 }
 
-/** A completed extra lesson has its own source and audit identity. It never replaces the regular attendance. */
+/** Extra bookings and completions are independent of the day's regular lesson. */
 export async function saveAdditionalMakeups(input:Record<string,unknown>,actor:string){
  const studentId=key(input.studentId),day=validDay(input.day),requestId=key(input.requestId);
- const cancelId=input.cancelId?key(input.cancelId):'';
- const relatedDays=cancelId?[]:(Array.isArray(input.relatedDays)?input.relatedDays.map(validDay):[]);
- if(!cancelId&&(!relatedDays.length||relatedDays.length>10||new Set(relatedDays).size!==relatedDays.length))throw Error('추가 보강 횟수와 서로 다른 원수업 날짜를 확인해주세요.');
- if(day>seoulDay())throw Error('추가 보강 완료는 실제 수업한 날짜에만 기록해주세요.');
+ const cancelId=input.cancelId?key(input.cancelId):'',completeId=input.completeId?key(input.completeId):'';
+ if(cancelId&&completeId)throw Error('취소와 완료를 동시에 처리할 수 없습니다.');
+ if(input.status!==undefined&&!['makeup','makeup_reserved'].includes(String(input.status)))throw Error('보강 예약 또는 완료를 선택해주세요.');
+ const status=input.status==='makeup_reserved'?'makeup_reserved':'makeup';
+ const relatedDays=cancelId||completeId?[]:(Array.isArray(input.relatedDays)?input.relatedDays.map(validDay):[]);
+ if(!cancelId&&!completeId&&(!relatedDays.length||relatedDays.length>10||new Set(relatedDays).size!==relatedDays.length))throw Error('추가 보강 횟수와 서로 다른 원수업 날짜를 확인해주세요.');
+ if(!cancelId&&(completeId||status==='makeup')&&day>seoulDay())throw Error('추가 보강 완료는 실제 수업한 날짜에만 기록해주세요.');
  const db=database(),id=`${studentId}_${day}`,ref=db.doc(`opsAttendance/${id}`),accountRef=db.doc(`opsAccounts/${studentId}`);
- const auditRef=db.doc(`opsAudit/additional_makeup_${requestId}`),digest=hash(JSON.stringify([studentId,day,relatedDays,cancelId]));
+ const auditRef=db.doc(`opsAudit/additional_makeup_${requestId}`),digest=hash(JSON.stringify([studentId,day,relatedDays,cancelId,completeId,status]));
  await db.runTransaction(async tx=>{
   const [a,r,prior]=await Promise.all([tx.get(accountRef),tx.get(ref),tx.get(auditRef)]);
   if(prior.exists){if(prior.data()?.digest!==digest)throw Error('이미 처리한 요청과 내용이 다릅니다.');return;}
   const account=a.data() as Account|undefined,old=r.data() as Attendance|undefined;
-  if(!account||!old)throw Error('이 날짜의 정규 출석 또는 보강 완료를 먼저 기록해주세요.');
-  if(old.updatedAt!==input.expectedUpdatedAt)throw Error('다른 화면에서 출결이 변경됐습니다. 새로고침 후 다시 확인해주세요.');
-  const stamp=new Date(Math.max(Date.now(),(Date.parse(old.updatedAt)||0)+1)).toISOString();
-  const extras=structuredClone(old.additionalMakeups||[]);let balanceDelta=0;
+  if(!account)throw Error('먼저 수강 등록을 해주세요.');
+  if((old?.updatedAt||'')!==(input.expectedUpdatedAt||''))throw Error('다른 화면에서 출결이 변경됐습니다. 새로고침 후 다시 확인해주세요.');
+  const stamp=new Date(Math.max(Date.now(),(Date.parse(old?.updatedAt||'')||0)+1)).toISOString();
+  const extras=structuredClone(old?.additionalMakeups||[]);let balanceDelta=0;
+  const completionUnits=async(relatedDay:string,extraId='')=>{
+   const source=await makeupSource(tx,db,account,day,relatedDay,'',extraId);
+   const units=source.charged?0:1;
+   const balanceUnits=account.ledgerVersion===2?0:account.currentPassStart&&relatedDay<account.currentPassStart?0:units;
+   return {units,balanceUnits};
+  };
   if(cancelId){
-   const extra=extras.find(m=>m.id===cancelId&&m.status==='makeup');
+   const extra=extras.find(m=>m.id===cancelId&&m.status!=='cancelled');
    if(!extra)throw Error('취소할 추가 보강을 다시 확인해주세요.');
-   extra.status='cancelled';extra.updatedAt=stamp;balanceDelta=extra.balanceUnits;
+   balanceDelta=extra.status==='makeup'?extra.balanceUnits:0;extra.status='cancelled';extra.updatedAt=stamp;
+  }else if(completeId){
+   const extra=extras.find(m=>m.id===completeId&&m.status==='makeup_reserved');
+   if(!extra)throw Error('완료할 보강 예약을 다시 확인해주세요.');
+   Object.assign(extra,await completionUnits(extra.relatedDay,extra.id),{status:'makeup',at:stamp,updatedAt:stamp});
+   balanceDelta-=extra.balanceUnits;
   }else{
-   if(!['present','makeup'].includes(old.status||'present'))throw Error('정규 출석 또는 보강 완료가 있는 날짜에 추가해주세요.');
-   if(extras.filter(m=>m.status==='makeup').length+relatedDays.length>10)throw Error('하루 추가 보강은 최대 10회까지 기록할 수 있습니다.');
+   if(status==='makeup'&&(!old||!['present','makeup'].includes(old.status||'present')))throw Error('정규 출석 또는 보강 완료가 있는 날짜에 추가해주세요.');
+   if(!old){
+    const ledger=(await tx.get(db.doc(`opsCourseLedgers/${studentId}`))).data();
+    if(ledger?.seed?.history?.some((r:Attendance)=>r.day===day))throw Error('이 날짜에 이전 장부 출결이 있습니다. 출결을 먼저 확인해주세요.');
+   }
+   if(extras.filter(m=>m.status!=='cancelled').length+relatedDays.length>10)throw Error('하루 추가 보강은 최대 10회까지 기록할 수 있습니다.');
    for(const [index,relatedDay] of relatedDays.entries()){
-    const source=await makeupSource(tx,db,account,day,relatedDay,'');
-    const units=source.charged?0:1;
-    // Legacy balances include uncharged absences; an older pass never consumes current rights.
-    const balanceUnits=account.ledgerVersion===2?0:account.currentPassStart&&relatedDay<account.currentPassStart?0:units;
-    extras.push({id:hash(`${requestId}_${index}`),relatedDay,units,balanceUnits,status:'makeup',at:stamp,updatedAt:stamp});
-    balanceDelta-=balanceUnits;
+    const allocation=await completionUnits(relatedDay);
+    const {units,balanceUnits}=status==='makeup'?allocation:{units:0,balanceUnits:0};
+    extras.push({id:hash(`${requestId}_${index}`),relatedDay,units,balanceUnits,status,at:stamp,updatedAt:stamp});balanceDelta-=balanceUnits;
    }
   }
-  tx.set(ref,{...old,additionalMakeups:extras,updatedAt:stamp});
+  // A reservation container is not regular attendance and must not hide its forecast.
+  const parent:Attendance=old||{id,studentId,name:account.name,day,status:'cancelled',units:0,note:'',source:'manual',at:stamp,updatedAt:stamp,additionalOnly:true};
+  tx.set(ref,{...parent,additionalMakeups:extras,updatedAt:stamp});
   tx.update(accountRef,{remaining:account.remaining+balanceDelta,updatedAt:stamp});
-  tx.create(auditRef,{actor,action:'additional-makeups',studentId,digest,at:stamp,detail:{attendanceId:id,before:old.additionalMakeups||[],after:extras,balanceDelta}});
+  tx.create(auditRef,{actor,action:'additional-makeups',studentId,digest,at:stamp,detail:{attendanceId:id,before:old?.additionalMakeups||[],after:extras,balanceDelta}});
  });
 }
 
