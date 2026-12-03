@@ -1,7 +1,9 @@
 import {ledgerDatabase as database} from './ledger-store';
 import { hash } from './auth';
 import { readCourseLedgerEvidence, ledgerFingerprint } from './course-ledger-service';
-import { validDay, type Attendance, type Invoice } from './model';
+import { validDay, seoulDay, type Attendance, type Invoice } from './model';
+import {passContractCorrection} from './pass-contract-correction';
+import type {LessonLedgerSeed} from './lesson-ledger';
 
 /** Owner-confirmed factual linkage corrections. Receipts are retained, never
  * deleted or refunded. Balances are separately projected from lesson slots. */
@@ -14,7 +16,18 @@ export async function correctLedgerLink(input:Record<string,unknown>,actor:strin
   const e=await readCourseLedgerEvidence(studentId,tx);
   if(input.fingerprint!==ledgerFingerprint(e))throw Error('출결·수납이 변경됐습니다. 다시 확인해주세요.');
   const stamp=new Date().toISOString();
-  if(input.kind==='deferred-lessons'){
+  if(input.kind==='pass-contract'){
+   const ledger=(await tx.get(db.doc(`opsCourseLedgers/${studentId}`))).data();
+   if(ledger?.version!==2||!ledger.seed)throw Error('회차 계산 원장을 확인해주세요.');
+   const result=passContractCorrection(e,ledger.seed as LessonLedgerSeed,input,seoulDay(),stamp);
+   const notices=await Promise.all([result.corrected,result.cancelled].map(i=>tx.get(db.doc(`opsNotices/billing_${i.id}`))));
+   if(notices.some(n=>n.data()?.status==='processing'))throw Error('결제 안내 처리 중입니다. 완료 후 다시 확인해주세요.');
+   tx.update(db.doc(`opsInvoices/${result.corrected.id}`),result.corrected);
+   tx.update(db.doc(`opsInvoices/${result.cancelled.id}`),{...result.cancelled,cancelReason:reason,cancelledAt:stamp,mergedIntoInvoiceId:result.corrected.id});
+   tx.update(db.doc(`opsAccounts/${studentId}`),result.account);
+   for(const n of notices)if(n.exists&&['queued','blocked','failed','review'].includes(n.data()?.status))tx.update(n.ref,{status:'cancelled'});
+   tx.create(auditRef,{actor,studentId,action:'correct-pass-contract',at:stamp,detail:{reason,invoiceId:result.corrected.id,day:result.start,supersededInvoiceId:result.cancelled.id,before:{account:e.account,invoices:e.invoices.filter(i=>[result.corrected.id,result.cancelled.id].includes(i.id))},after:{units:result.corrected.units,amount:result.corrected.amount,remaining:result.projection.currentRemaining},attendanceFactsUnchanged:true,receiptsUnchanged:true}});
+  }else if(input.kind==='deferred-lessons'){
    if(e.account.ledgerVersion===2)throw Error('전환된 출결은 월별 출석부에서 수강 일시 정지로 변경해주세요.');
    if(!e.sheet)throw Error('보존할 원본 장부 근거가 없습니다.');
    const days=Array.isArray(input.days)?[...new Set(input.days.map(d=>validDay(d)))]:[];

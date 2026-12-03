@@ -35,7 +35,8 @@ export function ledgerDatabase():Firestore{
     const account=overlay<Account>('opsAccounts',[e.account]).find(a=>a.id===id)!;
     const attendance=overlay<Attendance>('opsAttendance',e.attendance).filter(r=>r.studentId===id),invoices=overlay<Invoice>('opsInvoices',e.invoices).filter(i=>i.studentId===id);
     const payments=overlay<Payment>('opsPayments',e.payments).filter(p=>p.studentId===id);
-    const amendment = writes.find(w => w.ref.path.startsWith('opsAudit/') && w.data?.studentId === id && w.data.action === 'amend-current-pass');
+    const amendment = writes.find(w => w.ref.path.startsWith('opsAudit/') && w.data?.studentId === id && ['amend-current-pass','correct-pass-contract'].includes(String(w.data.action)));
+    const historicalContract = amendment?.data?.action === 'correct-pass-contract';
     const amendedId = (amendment?.data?.detail as {invoiceId?:string} | undefined)?.invoiceId;
     for (const old of e.invoices) {
      const next = invoices.find(i => i.id === old.id);
@@ -46,8 +47,9 @@ export function ledgerDatabase():Firestore{
      }
      const today = seoulDay();
      const before = projectLessonLedger(e.account,seed,e.attendance,e.invoices,today);
-     const pass = before.passes.find(p => p.id === before.currentPassId && p.invoiceId === old.id);
-     if (!pass || pass.start !== e.account.currentPassStart || pass.start > today)
+     const pass = before.passes.find(p => (historicalContract || p.id === before.currentPassId) && p.invoiceId === old.id);
+     const expectedStart = historicalContract ? (amendment?.data?.detail as {day:string}).day : e.account.currentPassStart;
+     if (!pass || pass.start !== expectedStart || pass.start > today)
       throw Error('현재 사용 중인 수강권을 다시 확인해주세요.');
      // Include reserved absences and future recorded lessons. Shrinking a pass
      // must not move existing lesson allocations onto another invoice.
