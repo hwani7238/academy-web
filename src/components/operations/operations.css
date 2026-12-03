@@ -215,3 +215,18 @@
 .attendance-cell .additional-makeup-caption { color:#a34b00; background:#fff2dc; border-top:1px solid #f0c98c; margin-top:3px; padding:2px 1px; line-height:1.25; overflow-wrap:anywhere; }
 
 .attendance-cell .additional-makeup-caption.reserved { border:1px dashed #cd8d3b; background:#fffaf0; font-weight:normal; }
+
+/* Keep booking state legible even on the gray, not-yet-arrived roster. */
+.whee-ops .daily-makeup-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+.whee-ops .daily-makeup-toolbar button[aria-pressed="true"]{background:#172033;color:#fff;border-color:#172033}
+.whee-ops .daily-makeup-toolbar .daily-makeup-filter[aria-pressed="true"]{background:#8b430c;border-color:#8b430c}
+.whee-ops:not(.kiosk) .daily-makeup-toolbar button[aria-pressed="true"]:hover:not(:disabled){color:#fff}
+.whee-ops .daily-makeup-toolbar>span{font-size:13px;color:#8b430c}
+.whee-ops .daily-lesson-status{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:200px}
+.whee-ops .daily-lesson-badge{display:inline-flex;align-items:center;border:1px solid;border-radius:6px;padding:5px 8px;line-height:1.35;font-size:13px;font-weight:650;white-space:nowrap}
+.whee-ops .daily-lesson-badge.regular-attended{color:#1745a3;background:#edf3ff;border-color:#b5caff}
+.whee-ops .daily-lesson-badge.regular-waiting{color:#626b78;background:#f5f6f8;border-color:#d7dce3}
+.whee-ops .daily-lesson-badge.makeup-booked{color:#8b430c;background:#fff1d6;border-color:#e5ae58}
+.whee-ops .daily-lesson-badge.makeup-completed{color:#16633c;background:#eaf8ef;border-color:#9bd2ae}
+.whee-ops .daily-lesson-plus{color:#6b7280;font-weight:700}
+.whee-ops .daily-has-makeup-booking td:first-child{box-shadow:inset 4px 0 #e2a03e}
