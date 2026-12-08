@@ -80,7 +80,8 @@ export function placeTimetableLesson(old:LessonSchedule|undefined,input:Record<s
   if(source!==undefined && source!==target && weekdays.includes(target))throw Error('해당 요일에는 같은 과목 수업이 이미 설정되어 있습니다.');
   if(!weekdays.includes(target))weekdays.push(target);
   times[target]=time;
-  return changeSchedule(old,{start,weekdays,times,expectedUpdatedAt:input.expectedUpdatedAt},stamp,today);
+  const unitsByWeekday={...base?.unitsByWeekday};if(source!==undefined){const n=unitsByWeekday[source]||1;delete unitsByWeekday[source];unitsByWeekday[target]=n;}
+  return changeSchedule(old,{start,weekdays,times,unitsByWeekday,expectedUpdatedAt:input.expectedUpdatedAt},stamp,today);
 }
 
 // The weekday board is a recurring template, independent of dated attendance,
@@ -125,5 +126,6 @@ export function placeRegularTimetableLesson(old:LessonSchedule|undefined,input:R
   if(source!==undefined){weekdays.splice(weekdays.indexOf(Number(source)),1);delete times[String(source)];}
   if(!weekdays.includes(Number(target)))weekdays.push(Number(target));
   times[String(target)]={start:time,end};
-  return changeSchedule(old,{start:base&&base.start>today?base.start:today,weekdays,times,expectedUpdatedAt:input.expectedUpdatedAt},stamp,today);
+  const unitsByWeekday={...base?.unitsByWeekday};if(source!==undefined){const n=unitsByWeekday[String(source)]||1;delete unitsByWeekday[String(source)];unitsByWeekday[String(target)]=n;}
+  return changeSchedule(old,{start:base&&base.start>today?base.start:today,weekdays,times,unitsByWeekday,expectedUpdatedAt:input.expectedUpdatedAt},stamp,today);
 }

@@ -13,7 +13,7 @@ export type AllocatedLesson = { id:string; passId:string; ordinal:number; day:st
 export type ProjectedPass = LedgerPassSeed & { slots:AllocatedLesson[]; charged:number; remaining:number; usedOrdinal:number; actual:boolean };
 export type LessonLedgerProjection = { version:2; passes:ProjectedPass[]; labels:Record<string,string>; assignments:Record<string,{passId:string;ordinal:number;sourceDay:string}[]>; currentPassId:string; currentRemaining:number; previousMakeups:number; currentMakeups:number; issues:string[] };
 export type LedgerAttendance = Attendance & { projected?:boolean; additionalLabelKey?:string };
-const regular = (r:LedgerAttendance) => !['makeup','makeup_reserved','paused','cancelled'].includes(r.status||'present');
+const regular = (r:LedgerAttendance) => !['makeup','makeup_reserved','paused','excused_sick','cancelled'].includes(r.status||'present');
 const dayOf=(i:Invoice)=>i.lessonDate||i.cycleStart||'';
 
 export function projectLessonLedger(account:Account,seed:LessonLedgerSeed,attendance:LedgerAttendance[],invoices:Invoice[],today:string,reflowFrom?:string):LessonLedgerProjection {

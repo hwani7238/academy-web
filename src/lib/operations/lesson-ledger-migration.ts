@@ -23,7 +23,7 @@ export function prepareLessonLedger(e:LedgerEvidence,today:string,fingerprint:st
  if(!passSeeds.length){
   // An opening balance is evidence of rights, not a receipt. Preserve it without
   // manufacturing paid status; owner review resolves its historical linkage.
-  const firstSource=records.filter(r=>!['makeup','makeup_reserved','paused','cancelled'].includes(r.status||'present'))[0];
+  const firstSource=records.filter(r=>!['makeup','makeup_reserved','paused','excused_sick','cancelled'].includes(r.status||'present'))[0];
   const firstOrdinal=firstSource&&Number(e.sheet?.cells.find(c=>c.day===firstSource.day)?.value);
   if(firstSource&&firstOrdinal&&Number.isInteger(firstOrdinal)&&firstOrdinal<=a.planUnits){from=firstSource.day;passSeeds.push({id:`opening_${a.id}`,invoiceId:'',start:from,units:a.planUnits,amount:a.planAmount,openingOrdinal:firstOrdinal-1,openingUsed:firstOrdinal-1,fixedStart:true});}
   else{from=today;passSeeds.push({id:`opening_${a.id}`,invoiceId:'',start:today,units:a.planUnits,amount:a.planAmount,openingOrdinal:Math.max(0,a.planUnits-a.remaining),openingUsed:Math.max(0,a.planUnits-a.remaining),fixedStart:true});
@@ -31,7 +31,7 @@ export function prepareLessonLedger(e:LedgerEvidence,today:string,fingerprint:st
  }
  const references=e.references.filter(r=>records.some(v=>v.day===r.day));
  const sequence=attendanceSequence([a],records,e.legacy,{positions:{},references,cycleStarts:effectiveBills.map(i=>({studentId:a.id,day:passStart(i)}))});
- const firstRecord=records.find(r=>r.day>=from&&!['paused','cancelled','makeup','makeup_reserved'].includes(r.status||'present'));
+ const firstRecord=records.find(r=>r.day>=from&&!['paused','excused_sick','cancelled','makeup','makeup_reserved'].includes(r.status||'present'));
  if(firstRecord&&firstRecord.day>from){
   const ref=e.sheet?.cells.find(r=>r.day===firstRecord.day)||e.references.find(r=>r.day===firstRecord.day),legacy=e.legacy.filter(r=>r.day>=from&&r.day<firstRecord.day).sort((x,y)=>x.day.localeCompare(y.day));
   const n=ref?Number(ref.value.split(/[·,+]/)[0]):legacy.length?Number(legacy.at(-1)!.value)+1:undefined;
@@ -54,8 +54,8 @@ export function prepareLessonLedger(e:LedgerEvidence,today:string,fingerprint:st
  // original reference unchanged, and rely on the signed/manual source records.
  const seed:LessonLedgerSeed={version:2,...(e.sheet?.deferredDays?.length?{deferredDays:e.sheet.deferredDays}:{}),...(e.sheet?{history:e.sheet.history}:{}),from,passes:passSeeds,archived,adjustments:[],createdAt:today,sourceFingerprint:fingerprint};
  const projection=projectLessonLedger(a,seed,records,e.invoices,today);
- for(const row of e.sheet?.history||[]){const expected=e.sheet?.cells.find(c=>c.day===row.day)?.value,actual=projection.labels[`${a.id}_${row.day}`];if(row.day>=from&&!e.sheet?.deferredDays?.includes(row.day)&&!['paused','cancelled'].includes(records.find(r=>r.day===row.day)?.status||'')&&expected&&actual!==expected)issues.push(`${row.day}: 원본 장부 ${expected}회와 수강권 연결 ${actual||'미확인'}회가 다릅니다.`);}
- for(const pass of passSeeds){const cell=e.sheet?.cells.find(c=>c.day===pass.start),row=records.find(r=>r.day===pass.start);if(cell&&Number(cell.value)!==1&&!['makeup','makeup_reserved','paused','cancelled'].includes(row?.status||'present'))issues.push(`${pass.start}: 원본 장부는 ${cell.value}회인데 수강권 시작일로 연결되어 있습니다.`);}
+ for(const row of e.sheet?.history||[]){const expected=e.sheet?.cells.find(c=>c.day===row.day)?.value,actual=projection.labels[`${a.id}_${row.day}`];if(row.day>=from&&!e.sheet?.deferredDays?.includes(row.day)&&!['paused','excused_sick','cancelled'].includes(records.find(r=>r.day===row.day)?.status||'')&&expected&&actual!==expected)issues.push(`${row.day}: 원본 장부 ${expected}회와 수강권 연결 ${actual||'미확인'}회가 다릅니다.`);}
+ for(const pass of passSeeds){const cell=e.sheet?.cells.find(c=>c.day===pass.start),row=records.find(r=>r.day===pass.start);if(cell&&Number(cell.value)!==1&&!['makeup','makeup_reserved','paused','excused_sick','cancelled'].includes(row?.status||'present'))issues.push(`${pass.start}: 원본 장부는 ${cell.value}회인데 수강권 시작일로 연결되어 있습니다.`);}
  issues.push(...projection.issues);
  const current=projection.passes.find(p=>p.id===projection.currentPassId);
  if(current&&!current.actual&&!records.some(r=>r.day>=from))issues.push('현재 수강권의 실제 출결이 없어 시작 잔여 확인 필요');

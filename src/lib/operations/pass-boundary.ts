@@ -1,10 +1,10 @@
 import {projectLessonLedger} from './lesson-ledger';
-import {plannedLesson} from './schedule';
+import {plannedLesson,lessonUnitsOn} from './schedule';
 import {type Account,type Attendance,type Invoice,validDay} from './model';
 
 const startOf=(i:Invoice)=>i.lessonDate||i.cycleStart||'';
 const ordinalUnits=(r:Attendance,account:Account)=>{
- if(['makeup','makeup_reserved','paused','cancelled'].includes(r.status||''))return 0;
+ if(['makeup','makeup_reserved','paused','excused_sick','cancelled'].includes(r.status||''))return 0;
  const missed=['absent','travel','sick','late_cancel'].includes(r.status||'');
  if(missed&&r.range&&!plannedLesson(account.schedule,r.day))return 0;
  return Math.max(r.units,missed?1:0);
@@ -24,7 +24,7 @@ export function currentPassInvoiceForDay(account:Account,invoices:Invoice[],reco
  if(remaining<=0)return;
  for(let t=Date.parse(today);t<Date.parse(day);t+=86400000){
   const d=new Date(t).toISOString().slice(0,10),r=byDay.get(d);
-  remaining-=r?ordinalUnits(r,account):plannedLesson(account.schedule,d)?1:0;
+  remaining-=r?ordinalUnits(r,account):plannedLesson(account.schedule,d)?lessonUnitsOn(account.schedule,d):0;
   if(remaining<=0)return;
  }
  return invoice;

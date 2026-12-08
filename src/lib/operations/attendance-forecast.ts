@@ -1,6 +1,6 @@
 import { attendanceSequence } from './attendance-sequence';
 import type { Account, Attendance, Snapshot } from './model';
-import { plannedLesson } from './schedule';
+import { plannedLesson, lessonUnitsOn } from './schedule';
 import { legacyAttendanceAppearance } from './attendance-appearance';
 import { passCycleStarts } from './pass-history';
 
@@ -28,7 +28,7 @@ export function attendanceForecastSequence(
     }
     for (const day of [...previewDates].sort()) {
       if (day < '2026-10-01' || day < today || occupied.has(`${account.id}_${day}`) || !plannedLesson(account.schedule, day)) continue;
-      projected.push({ studentId: account.id, day, units: 1, status: 'present', projected:true });
+      projected.push({ studentId: account.id, day, units: lessonUnitsOn(account.schedule,day), status: 'present', projected:true });
     }
   }
   const recorded = new Set([...records, ...legacy].map(row => `${row.studentId}_${row.day}`));

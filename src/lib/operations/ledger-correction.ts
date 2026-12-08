@@ -32,7 +32,7 @@ export async function correctLedgerLink(input:Record<string,unknown>,actor:strin
    if(!e.sheet)throw Error('보존할 원본 장부 근거가 없습니다.');
    const days=Array.isArray(input.days)?[...new Set(input.days.map(d=>validDay(d)))]:[];
    if(!days.length||days.length>60)throw Error('회차를 미룬 날짜를 선택해주세요.');
-   for(const day of days){const r=e.attendance.find(r=>r.day===day)||e.sheet.history.find(r=>r.day===day);if(!r||!['absent','sick','travel','paused'].includes(r.status||''))throw Error(`${day}: 결석·병결·여행 기록을 확인해주세요.`);}
+   for(const day of days){const r=e.attendance.find(r=>r.day===day)||e.sheet.history.find(r=>r.day===day);if(!r||!['absent','sick','travel','paused','excused_sick'].includes(r.status||''))throw Error(`${day}: 결석·병결·여행 기록을 확인해주세요.`);}
    const after={...e.sheet,deferredDays:[...new Set([...(e.sheet.deferredDays||[]),...days])].sort(),updatedAt:stamp};
    tx.set(db.doc(`opsLedgerSources/${studentId}`),after);
    tx.create(auditRef,{actor,studentId,action:'confirm-deferred-lessons',at:stamp,detail:{reason,days,before:e.sheet,after,nativeAttendanceUnchanged:true,paymentsUnchanged:true}});

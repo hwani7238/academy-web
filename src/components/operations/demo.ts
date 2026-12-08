@@ -1,3 +1,4 @@
+import {lessonUnitsOn} from '@/lib/operations/schedule';
 import {invoiceReviewPatch,invoiceReviewRevision} from '@/lib/operations/invoice-review';
 import {passInvoice,allocatedPass,lessonPass,nextRecordedCycle,paymentPass} from '@/lib/operations/pass-link';
 import {paymentCancellation} from '@/lib/operations/payment-cancellation';
@@ -215,7 +216,7 @@ export function demoAction(current: Snapshot, input: Record<string, unknown>): {
     const original=reservation?data.attendance.find(r=>r.studentId===account.id&&r.day===reservation.relatedDay):undefined;
     const imported=reservation?data.legacyAttendance?.find(r=>r.studentId===account.id&&r.day===reservation.relatedDay):undefined;
     if(reservation&&!['absent','travel','sick','late_cancel'].includes(original?.status||(imported?legacyAttendanceAppearance(imported).tone:'')))throw Error('원래 날짜의 결석·여행 기록을 확인해주세요.');
-    const units=(original?.units||0)>0?0:1;
+    const units=reservation?((original?.units||0)>0?0:1):lessonUnitsOn(account.schedule,seoulDay());
     activate(account,seoulDay(),reservation?'makeup':'present');
     const passId=allocate(account,seoulDay(),units,existing,reservation?'makeup':'present');
     account.remaining = adjustBalance(account.remaining, 0, units);

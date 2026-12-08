@@ -9,7 +9,7 @@ export function invoiceHasUsage(i:Invoice,records:Attendance[],seed?:LessonLedge
  const linkedLesson = records.some(row => {
   // A paused or cancelled entry can retain its old pass ID after recalculation.
   // Preserve that entry, but a zero-charge pause did not use a lesson.
-  if ((row.status === 'paused' || row.status === 'cancelled') && row.units === 0 &&
+  if ((row.status === 'paused' || row.status === 'excused_sick' || row.status === 'cancelled') && row.units === 0 &&
       !row.passAllocations?.some(allocation => allocation.units > 0)) return false;
   return ids.has(row.passId) || row.passAllocations?.some(allocation => ids.has(allocation.passId));
  });

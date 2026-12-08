@@ -1,7 +1,7 @@
 import { seoulDay, validDay, type Attendance } from './model';
 import { academyClosed } from './academy-calendar';
 export type LessonTime = { start: string; end: string };
-export type ScheduleRule = { start: string; weekdays: number[]; times?: Record<string, LessonTime> };
+export type ScheduleRule = { start: string; weekdays: number[]; unitsByWeekday?: Record<string, number>; times?: Record<string, LessonTime> };
 export type LessonSchedule = { rules: ScheduleRule[]; moves: { from: string; to: string; time?: LessonTime }[]; updatedAt: string };
 export const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 export const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
@@ -10,7 +10,7 @@ export function ruleOn(schedule: LessonSchedule | undefined, day: string) {
 }
 export function scheduleLabel(schedule: LessonSchedule | undefined, day: string) {
   const rule = ruleOn(schedule, day);
-  return rule ? rule.weekdays.length ? `주 ${rule.weekdays.length}회 · ${WEEK_ORDER.filter(n=>rule.weekdays.includes(n)).map(n=>WEEKDAYS[n]).join('·')}` : '정규 수업 없음' : '요일 설정';
+  return rule ? rule.weekdays.length ? `주 ${rule.weekdays.reduce((sum,n)=>sum+(rule.unitsByWeekday?.[n]||1),0)}회 · ${WEEK_ORDER.filter(n=>rule.weekdays.includes(n)).map(n=>WEEKDAYS[n]+((rule.unitsByWeekday?.[n]||1)>1?` ${rule.unitsByWeekday![n]}회`:"")).join('·')}` : '정규 수업 없음' : '요일 설정';
 }
 export function scheduleSummary(schedule: LessonSchedule | undefined, today: string) {
   const upcoming = (schedule?.rules || []).filter(r => r.start > today)
@@ -46,7 +46,11 @@ export function changeSchedule(old: LessonSchedule | undefined, input: Record<st
       if(!validLessonTime(time))throw Error('수업 시간은 10:00~22:00 사이로, 종료는 시작보다 늦게 입력해주세요.');
       times[day]={start:time.start,end:time.end};
     }
-    rules=[...rules,{start,weekdays,...(Object.keys(times).length?{times}:{})}];
+    const unitSource=input.unitsByWeekday===undefined?ruleOn(old,start)?.unitsByWeekday||{}:input.unitsByWeekday;
+    if(!unitSource||typeof unitSource!=='object'||Array.isArray(unitSource))throw Error('요일별 수업 횟수를 확인해주세요.');
+    const unitsByWeekday:Record<string,number>={};
+    for(const d of weekdays){const n=(unitSource as Record<string,unknown>)[d]??1;if(typeof n!=='number'||!Number.isInteger(n)||n<1||n>10)throw Error('하루 수업 횟수는 1~10회로 입력해주세요.');unitsByWeekday[d]=n;}
+    rules=[...rules,{start,weekdays,unitsByWeekday,...(Object.keys(times).length?{times}:{})}];
   } else if (!old?.rules.some(r=>r.start===start)) throw Error('변경할 일정이 없습니다.');
   return {rules:rules.sort((a,b)=>a.start.localeCompare(b.start)),moves:old?.moves || [],updatedAt:stamp};
 }
@@ -81,4 +85,11 @@ export function lessonTimeOn(schedule: LessonSchedule | undefined, day: string):
   // A one-off date move retains the original lesson's time.
   const weekday=new Date(`${lesson.origin}T00:00:00Z`).getUTCDay();
   return ruleOn(schedule,lesson.origin)?.times?.[weekday];
+}
+
+/** The source date owns the count when a lesson is moved. Missing settings mean one lesson. */
+export function lessonUnitsOn(schedule:LessonSchedule|undefined,day:string):number {
+ const lesson=plannedLesson(schedule,day);if(!lesson)return 1;
+ const weekday=new Date(`${lesson.origin}T00:00:00Z`).getUTCDay();
+ return ruleOn(schedule,lesson.origin)?.unitsByWeekday?.[weekday]||1;
 }

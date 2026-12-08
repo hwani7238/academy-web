@@ -62,7 +62,7 @@ export function buildCourseLedger(evidence:LedgerEvidence,today:string):CourseLe
  const passOn=(day:string)=>passes.filter(p=>p.start<=day).at(-1);
  for(const [day,event] of [...events].sort(([x],[y])=>x.localeCompare(y))){
   const row=byDay.get(day),status=row?.status||'present';
-  if(['cancelled','paused','makeup','makeup_reserved'].includes(status))continue;
+  if(['cancelled','paused','excused_sick','makeup','makeup_reserved'].includes(status))continue;
   const label=seq.labels.get(`${id}_${day}`)||('value' in event?String(event.value):'');
   const ordinals=label.split('·').map(Number).filter(n=>Number.isSafeInteger(n)&&n>0);
   let pass=passOn(day);if(!pass)continue;
@@ -96,7 +96,7 @@ export function buildCourseLedger(evidence:LedgerEvidence,today:string):CourseLe
  // authorize a missing unpaid pass. Imported/ambiguous histories are review-only.
  if(current&&!current.invoiceId&&!a.nextPass&&a.active){
   const prev=passes[passes.indexOf(current)-1],first=byDay.get(current.start);
-  const actualCurrent=records.filter(r=>r.day>=current.start&&r.day<=today&&!['cancelled','paused'].includes(r.status||''));
+  const actualCurrent=records.filter(r=>r.day>=current.start&&r.day<=today&&!['cancelled','paused','excused_sick'].includes(r.status||''));
   const currentBindings=bindings.filter(b=>b.passId===current.id);
   const ids=[...new Set(currentBindings.map(b=>b.attendanceId))];
   const expected=current.units-current.slots.filter(s=>s.state==='completed').length;

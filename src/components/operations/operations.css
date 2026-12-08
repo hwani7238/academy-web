@@ -230,3 +230,5 @@
 .whee-ops .daily-lesson-badge.makeup-completed{color:#16633c;background:#eaf8ef;border-color:#9bd2ae}
 .whee-ops .daily-lesson-plus{color:#6b7280;font-weight:700}
 .whee-ops .daily-has-makeup-booking td:first-child{box-shadow:inset 4px 0 #e2a03e}
+
+.whee-ops .attendance-cell.excused_sick,.whee-ops .quick-option.excused_sick{background:#e7f5f2;color:#226253}.whee-ops .attendance-cell.excused_sick{font-size:10px;line-height:13px}.whee-ops .schedule-time-row{grid-template-columns:24px 64px 1fr 12px 1fr}.whee-ops .schedule-time-row input[type=number]{padding:8px 4px}

@@ -15,7 +15,7 @@ export function dailyExpectedLessons(data: {
  return data.accounts.flatMap(a=>{
   const student=people.get(a.id),record=records.get(a.id);
   const additionalReserved=record?.additionalMakeups?.filter(m=>m.status==='makeup_reserved').length||0;
-  if(!a.active||!student||enrollmentState(student.lifecycle,day)!=='active'||(record?.status==='paused'&&!additionalReserved))return [];
+  if(!a.active||!student||enrollmentState(student.lifecycle,day)!=='active'||(['paused','excused_sick'].includes(record?.status||'')&&!additionalReserved))return [];
   if(!plannedLesson(a.schedule,day)&&record?.status!=='makeup_reserved'&&!additionalReserved)return [];
   const status=record?.status;
   return [{studentId:a.id,...(additionalReserved?{additionalReserved}:{}),lessonTime:lessonTimeOn(a.schedule,day)?.start||'',status:status&&status in EXPECTED_LABELS?status as ExpectedLesson['status']:'waiting'}];

@@ -5,7 +5,7 @@ import { seoulDay, type Account, type Attendance, type Invoice, type Snapshot } 
 type Legacy = NonNullable<Snapshot['legacyAttendance']>[number];
 
 export function legacyAttendanceAppearance(row: Pick<Legacy, 'value' | 'color' | 'status'>) {
-  if (row.status) return { tone: row.status, label: row.status === 'present' ? '' : ({ absent: '결석', makeup: '보강', makeup_reserved: '보강 예약', late_cancel: '당일 취소', travel: '여행', sick: '병가', paused: '수강 일시 정지', cancelled: '취소' }[row.status] || '') };
+  if (row.status) return { tone: row.status, label: row.status === 'present' ? '' : ({ absent: '결석', makeup: '보강', makeup_reserved: '보강 예약', late_cancel: '당일 취소', travel: '여행', sick: '병가', paused: '수강 일시 정지', excused_sick: '질병 인정 결석', cancelled: '취소' }[row.status] || '') };
   const color = row.color.toUpperCase().replace(/^#/, '').replace(/^FF(?=.{6}$)/, '');
   if (['CCCCCC', 'D9D9D9', 'B7B7B7'].includes(color) || /결석/.test(row.value)) return { tone: 'absent', label: '결석' };
   if (color === 'FF9900' || /보강/.test(row.value)) return { tone: 'makeup', label: '보강' };
@@ -129,6 +129,6 @@ export function confirmedPassLessons(invoices: Invoice[], records: Attendance[],
 // recalculated ordinal as native attendance after a historical edit.
 export function canonicalLegacyDisplay(row:Legacy|undefined,account:Account|undefined,labels:Map<string,string>){
  if(!row||account?.ledgerVersion!==2)return row;
- const value=['paused','cancelled'].includes(row.status||'')?'':labels.get(`${row.studentId}_${row.day}`);
+ const value=['paused','excused_sick','cancelled'].includes(row.status||'')?'':labels.get(`${row.studentId}_${row.day}`);
  return value===undefined?row:{...row,value};
 }

@@ -15,7 +15,7 @@ import {placeTimetableLesson,placeRegularTimetableLesson} from './timetable';
 import { legacyAttendanceAppearance } from './attendance-appearance';
 import { guardianPhone, contactAccount } from './student-contact';
 import { invoiceForPlan } from './plan-invoice';
-import { plannedLesson } from './schedule';
+import { plannedLesson, lessonUnitsOn } from './schedule';
 import { paymentDateInput } from './billing-display';
 import { reviewBalance, type BalanceAudit, type BalanceSource } from './balance-review';
 import { correctedLegacy, legacyCorrectionInput, type LegacyCorrection } from './legacy-correction';
@@ -297,7 +297,7 @@ async function registerArrival(studentId: string, digits: string, actor: string,
     }
     const previousNotice = attended.exists ? await tx.get(db.doc(`opsNotices/attendance_${attendanceId}`)) : null;
     const source = reservation ? await makeupSource(tx, db, account, day, reservation.relatedDay || '', attendanceId) : undefined;
-    const units = source?.charged ? 0 : 1;
+    const units = reservation ? (source?.charged ? 0 : 1) : lessonUnitsOn(account.schedule,day);
     const passRows=(await tx.get(db.collection('opsInvoices').where('studentId','==',id))).docs.map(d=>({...d.data(),id:d.id}) as Invoice);
     const passRecords=(await tx.get(db.collection('opsAttendance').where('studentId','==',id))).docs.map(d=>d.data() as Attendance);
     const cycle=nextRecordedCycle(account,passRecords,{id:attendanceId,studentId:id,day,units,status:reservation?'makeup':'present'} as Attendance);
@@ -340,6 +340,7 @@ export async function adjust(input: Record<string, unknown>, actor: string) {
   await db.runTransaction(async tx => {
     const attendanceRef = db.doc(`opsAttendance/${id}`); const attendance = (await tx.get(attendanceRef)).data() as Attendance | undefined;
     if (!attendance) throw new Error('출석 기록을 찾을 수 없습니다.');
+    if (['paused','excused_sick'].includes(attendance.status||'') && units !== 0) throw new Error('회차를 미루는 결석은 차감할 수 없습니다. 월별 출석표에서 상태를 먼저 변경해주세요.');
     if (attendance.status === 'makeup_reserved' && units !== 0) throw new Error('보강 예약은 월별 출석표에서 보강 완료로 변경해주세요.');
     if (attendance.status === 'cancelled' && units !== 0) throw new Error('취소 기록은 월별 출석표에서 상태를 먼저 변경해주세요.');
     const ref = db.doc(`opsAccounts/${attendance.studentId}`); const account = (await tx.get(ref)).data() as Account;
