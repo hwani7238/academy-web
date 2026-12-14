@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { doc, collection, addDoc, onSnapshot, query, orderBy, deleteDoc } from "firebase/firestore";
 import { ref, uploadBytesResumable, getDownloadURL, deleteObject } from "firebase/storage";
 import { db, storage } from "@/lib/firebase";
+import { prepareAttachment, errorCode, type AttachmentCheckpoint } from "@/lib/feedback/attachment";
 import { FeedbackEdit } from "./FeedbackEdit";
 import { feedbackViewed } from "@/lib/feedback/policy";
 import { Button } from "@/components/ui/button";
@@ -126,47 +127,48 @@ export function StudentDetail({ student, onBack, currentUser }: StudentDetailPro
         return {};
     };
 
+    const checkpoints = useRef(new WeakMap<File, AttachmentCheckpoint>());
+    const saveInFlight = useRef(false);
+
     const handleFileUpload = async (
         file: File,
         setUploadingState: (state: boolean) => void,
         setProgressState: (progress: number) => void,
-        prefix: string = ""
-    ): Promise<{ url: string, path: string, type: string }> => {
-        return new Promise((resolve, reject) => {
-            const fileType = file.type.startsWith('image/') ? 'image' : 'video';
-            const storagePath = `logs/${student.id}/${Date.now()}_${prefix}${file.name}`;
-            const storageRef = ref(storage, storagePath);
-            const uploadTask = uploadBytesResumable(storageRef, file);
-
-            setUploadingState(true);
-
-            uploadTask.on(
-                "state_changed",
-                (snapshot) => {
-                    const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
-                    setProgressState(progress);
-                },
-                (error) => {
-                    console.error("Upload error details:", error);
-                    setUploadingState(false);
-                    reject(error);
-                },
-                async () => {
-                    try {
-                        const downloadURL = await getDownloadURL(uploadTask.snapshot.ref);
-                        setUploadingState(false);
-                        resolve({
-                            url: downloadURL,
-                            path: storagePath,
-                            type: fileType
-                        });
-                    } catch (e) {
-                        setUploadingState(false);
-                        reject(e);
-                    }
+        prefix: string,
+        label: string,
+    ) => {
+        let entry = checkpoints.current.get(file);
+        if (!entry) {
+            entry = { path: `logs/${student.id}/${crypto.randomUUID()}_${prefix}${file.name}`, state: "new" };
+            checkpoints.current.set(file, entry);
+        }
+        const storageRef = ref(storage, entry.path);
+        let stage = "파일 전송";
+        setUploadingState(true);
+        setProgressState(0);
+        try {
+            const url = await prepareAttachment(entry, async () => {
+                const task = uploadBytesResumable(storageRef, file);
+                const unsubscribe = task.on("state_changed", snapshot => {
+                    setProgressState(snapshot.totalBytes ? snapshot.bytesTransferred / snapshot.totalBytes * 100 : 0);
+                });
+                try {
+                    await task;
+                } finally {
+                    unsubscribe();
                 }
-            );
-        });
+            }, () => getDownloadURL(storageRef), value => { stage = value; });
+            return { url, path: entry.path, type: file.type.startsWith("image/") ? "image" : "video" };
+        } catch (error) {
+            const code = errorCode(error);
+            const reason = code === "storage/retry-limit-exceeded" ? "연결 시간이 초과되었습니다."
+                : code === "storage/unauthorized" ? "첨부파일 접근 권한을 확인해 주세요."
+                : code === "storage/canceled" ? "전송이 취소되었습니다."
+                : "첨부파일 처리를 완료하지 못했습니다.";
+            throw new Error(`${label} · ${stage}: ${reason}\n이 화면에서 다시 저장하면 완료된 첨부파일은 이어서 사용합니다.${code ? " (" + code + ")" : ""}`);
+        } finally {
+            setUploadingState(false);
+        }
     };
 
     const handleAddLog = async () => {
@@ -175,12 +177,15 @@ export function StudentDetail({ student, onBack, currentUser }: StudentDetailPro
             return;
         }
 
+        if (saveInFlight.current) return;
+        saveInFlight.current = true;
         setSaving(true);
+        let logSaved = false;
         try {
             const uploadedTextbookImages: { url: string, path: string }[] = [];
             if (textbookImages.length > 0) {
                 for (let i = 0; i < textbookImages.length; i++) {
-                    const data = await handleFileUpload(textbookImages[i], setTextbookUploading, setTextbookUploadProgress, `textbook_${i}_`);
+                    const data = await handleFileUpload(textbookImages[i], setTextbookUploading, setTextbookUploadProgress, `textbook_${i}_`, `교재 사진 ${i + 1}번`);
                     uploadedTextbookImages.push({ url: data.url, path: data.path });
                 }
             }
@@ -188,13 +193,13 @@ export function StudentDetail({ student, onBack, currentUser }: StudentDetailPro
             const uploadedMediaFiles: { url: string, type: string, path: string, title?: string }[] = [];
             if (mediaFiles.length > 0) {
                 for (let i = 0; i < mediaFiles.length; i++) {
-                    const data = await handleFileUpload(mediaFiles[i].file, setUploading, setUploadProgress, `media_${i}_`);
+                    const data = await handleFileUpload(mediaFiles[i].file, setUploading, setUploadProgress, `media_${i}_`, `영상/사진 ${i + 1}번`);
                     uploadedMediaFiles.push({ url: data.url, type: data.type, path: data.path, title: mediaFiles[i].title });
                 }
             }
 
             const reportToken = crypto.randomUUID();
-            const docData: any = {
+            const docData = {
                 instrument: selectedInstrument, // Save selected instrument
                 progress,
                 feedback,
@@ -208,6 +213,15 @@ export function StudentDetail({ student, onBack, currentUser }: StudentDetailPro
             };
 
             const docRef = await addDoc(collection(db, "students", student.id, "logs"), docData);
+
+            logSaved = true;
+            setProgress("");
+            setFeedback("");
+            setMediaFiles([]);
+            setUploadProgress(0);
+            setTextbookImages([]);
+            setTextbookUploadProgress(0);
+            checkpoints.current = new WeakMap();
 
             if (sendNotification) {
                 const reportLink = `${window.location.origin}/report/${student.id}/${docRef.id}?t=${encodeURIComponent(reportToken)}`;
@@ -244,30 +258,17 @@ export function StudentDetail({ student, onBack, currentUser }: StudentDetailPro
                 }
             }
 
-            setProgress("");
-            setFeedback("");
-            setMediaFiles([]);
-            setUploadProgress(0);
-            setTextbookImages([]);
-            setTextbookUploadProgress(0);
             alert("학습 로그가 저장되었습니다." + (sendNotification ? " (알림 발송 시도함)" : ""));
         } catch (error) {
             console.error("Error adding log:", error);
             const appError = getAppError(error);
-            let message = "저장 실패";
-            if (appError.code === 'storage/unauthorized') {
-                message = "파일 업로드 권한이 없습니다. 관리자에게 문의하세요.";
-            } else if (appError.code === 'storage/canceled') {
-                message = "파일 업로드가 취소되었습니다.";
-            } else if (appError.code === 'storage/unknown') {
-                message = "파일 업로드 중 알 수 없는 오류가 발생했습니다.";
-            } else if (appError.message) {
-                message = `저장 실패: ${appError.message}`;
+            if (logSaved) {
+                alert("피드백은 저장되었습니다. 알림톡 발송 결과를 확인하지 못했습니다.");
             } else {
-                message = `저장 실패 (상세): ${JSON.stringify(error, Object.getOwnPropertyNames(error))}`;
+                alert(`저장 실패: ${appError.message || "다시 시도해 주세요."}`);
             }
-            alert(message);
         } finally {
+            saveInFlight.current = false;
             setSaving(false);
             setUploading(false);
         }
@@ -363,7 +364,7 @@ export function StudentDetail({ student, onBack, currentUser }: StudentDetailPro
                             <p className="text-sm">절대 부정적 단어 사용 금지</p>
                             <p className="text-xs mt-1 opacity-90">예) 태도가 좋지 않아 (X) → ~을 ~하면 더 나은 연주를 할 수 있을 거에요! (O)</p>
                         </div>
-                        <div className="space-y-4">
+                        <fieldset disabled={saving} className="min-w-0 space-y-4">
                             <div className="grid gap-2">
                                 <label className="text-sm font-medium">과목 (피드백 대상)</label>
                                 <select
@@ -524,7 +525,7 @@ export function StudentDetail({ student, onBack, currentUser }: StudentDetailPro
                             <Button onClick={handleAddLog} disabled={saving || uploading || textbookUploading} className="w-full">
                                 {saving || uploading || textbookUploading ? "저장/업로드 중..." : "학습 로그 저장"}
                             </Button>
-                        </div>
+                        </fieldset>
                     </div>
                 </div>
 
