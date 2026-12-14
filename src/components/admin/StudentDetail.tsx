@@ -3,7 +3,8 @@
 import { useState, useEffect, useRef } from "react";
 import { doc, collection, addDoc, onSnapshot, query, orderBy, deleteDoc } from "firebase/firestore";
 import { ref, uploadBytesResumable, getDownloadURL, deleteObject } from "firebase/storage";
-import { db, storage } from "@/lib/firebase";
+import type { Delivery } from "@/lib/feedback/notification";
+import { auth, db, storage } from "@/lib/firebase";
 import { prepareAttachment, errorCode, type AttachmentCheckpoint } from "@/lib/feedback/attachment";
 import { FeedbackEdit } from "./FeedbackEdit";
 import { feedbackViewed } from "@/lib/feedback/policy";
@@ -46,6 +47,7 @@ interface LearningLog {
     mediaTitle?: string; // legacy
     mediaFiles?: { url: string; type: string; path: string; title?: string }[];
     reportToken?: string;
+    notification?: Delivery;
     instrument?: string; // Subject for this log
     viewed?: boolean;
     firstViewedAt?: FirestoreDate;
@@ -80,6 +82,16 @@ const getDateValue = (date: FirestoreDate) => {
 };
 
 const isViewed = feedbackViewed;
+
+const notificationLabels: Record<Delivery["state"], string> = {
+    queued: "알림톡 발송 대기",
+    disabled: "알림톡 미신청",
+    sending: "알림톡 발송 중",
+    accepted: "알림톡 접수 · 수신 확인 대기",
+    delivered: "알림톡 수신 성공",
+    failed: "알림톡 발송 실패",
+    unknown: "알림톡 수신 여부 확인 필요",
+};
 
 export function StudentDetail({ student, onBack, currentUser }: StudentDetailProps) {
     const studentInstruments = student.instruments && student.instruments.length > 0
@@ -171,6 +183,34 @@ export function StudentDetail({ student, onBack, currentUser }: StudentDetailPro
         }
     };
 
+    const [busyLog, setBusyLog] = useState<string | null>(null);
+    const notify = async (logId: string, action: "send" | "retry" | "check", attempt?: string) => {
+        const idToken = await auth.currentUser?.getIdToken();
+        if (!idToken) throw new Error("다시 로그인해 주세요.");
+        const response = await fetch("/api/send-alimtalk", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
+            body: JSON.stringify({ studentId: student.id, logId, action, attempt }),
+        });
+        const result = await response.json();
+        if (!response.ok || !result.state) throw new Error(result.error || "발송 상태를 확인해 주세요.");
+        return notificationLabels[result.state as Delivery["state"]];
+    };
+
+    const handleNotification = async (log: LearningLog) => {
+        const state = log.notification?.state;
+        const action = state === "accepted" ? "check" : state === "failed" ? "retry" : "send";
+        setBusyLog(log.id);
+        try {
+            const label = await notify(log.id, action, log.notification?.attempt);
+            alert(label);
+        } catch (error) {
+            alert(getAppError(error).message || "발송 상태를 확인해 주세요.");
+        } finally {
+            setBusyLog(null);
+        }
+    };
+
     const handleAddLog = async () => {
         if (!progress && !feedback && mediaFiles.length === 0 && textbookImages.length === 0) {
             alert("정보를 입력해주세요.");
@@ -210,6 +250,7 @@ export function StudentDetail({ student, onBack, currentUser }: StudentDetailPro
                 textbookImages: uploadedTextbookImages,
                 mediaFiles: uploadedMediaFiles,
                 reportToken,
+                notification: { state: sendNotification ? "queued" : "disabled" },
             };
 
             const docRef = await addDoc(collection(db, "students", student.id, "logs"), docData);
@@ -223,47 +264,13 @@ export function StudentDetail({ student, onBack, currentUser }: StudentDetailPro
             setTextbookUploadProgress(0);
             checkpoints.current = new WeakMap();
 
-            if (sendNotification) {
-                const reportLink = `${window.location.origin}/report/${student.id}/${docRef.id}?t=${encodeURIComponent(reportToken)}`;
-
-                // Remove protocol from link because the template alimtalk button forces a protocol prefix (e.g. https://#{link})
-                const linkForTemplate = reportLink.replace(/^https?:\/\//, '');
-
-                // Get ID token for API authentication
-                const idToken = await import('@/lib/firebase').then(m => m.auth.currentUser?.getIdToken());
-
-                if (!idToken) {
-                    throw new Error("인증 토큰을 가져올 수 없습니다. 다시 로그인해주세요.");
-                }
-
-                const response = await fetch('/api/send-alimtalk', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${idToken}`
-                    },
-                    body: JSON.stringify({
-                        phone: student.phone.replace(/-/g, ''), // Remove dashes
-                        templateId: 'FEEDBACK_LOG_V2',
-                        templateParameter: {
-                            student_name: student.name,
-                            link: linkForTemplate
-                        }
-                    })
-                });
-
-                const result = await response.json();
-                if (!result.success) {
-                    throw new Error(result.error || `알림톡 실패 (응답): ${JSON.stringify(result)}`);
-                }
-            }
-
-            alert("학습 로그가 저장되었습니다." + (sendNotification ? " (알림 발송 시도함)" : ""));
+            const status = sendNotification ? await notify(docRef.id, "send") : "";
+            alert(status ? `피드백 저장 완료 · ${status}` : "피드백을 저장했습니다.");
         } catch (error) {
             console.error("Error adding log:", error);
             const appError = getAppError(error);
             if (logSaved) {
-                alert("피드백은 저장되었습니다. 알림톡 발송 결과를 확인하지 못했습니다.");
+                alert(`피드백 저장 완료 · ${appError.message || "학습 기록에서 알림톡 상태를 확인해 주세요."}`);
             } else {
                 alert(`저장 실패: ${appError.message || "다시 시도해 주세요."}`);
             }
@@ -544,6 +551,20 @@ export function StudentDetail({ student, onBack, currentUser }: StudentDetailPro
                                             </p>
                                             <div className="mt-2 flex flex-wrap items-center gap-2">
                                                 {renderViewBadge(log)}
+                                                {log.notification && (
+                                                    <span className={`text-xs font-semibold ${log.notification.state === "failed" ? "text-red-700" : "text-slate-600"}`}>
+                                                        {notificationLabels[log.notification.state]}
+                                                    </span>
+                                                )}
+                                                {log.notification && (log.notification.state === "accepted" ||
+                                                    (!isViewed(log) && ["failed", "queued"].includes(log.notification.state))) &&
+                                                    (currentUser.role !== "teacher" || currentUser.uid === log.authorId) && (
+                                                    <Button variant="outline" size="sm" className="h-7 text-xs"
+                                                        disabled={saving || !!busyLog} onClick={() => handleNotification(log)}>
+                                                        {busyLog === log.id ? "처리 중" : log.notification.state === "accepted"
+                                                            ? "수신 확인" : log.notification.state === "failed" ? "재발송" : "알림톡 발송"}
+                                                    </Button>
+                                                )}
                                                 {isViewed(log) && log.lastViewedAt && (
                                                     <p className="text-xs text-emerald-700">
                                                         최종 열람 {formatDateTime(log.lastViewedAt)}
