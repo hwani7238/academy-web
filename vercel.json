@@ -1,4 +1,7 @@
 {
+  "functions": {
+    "src/app/api/send-alimtalk/route.ts": { "regions": ["icn1"] }
+  },
   "crons": [
     {
       "path": "/api/cron/delete-expired-videos",
