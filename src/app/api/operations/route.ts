@@ -11,6 +11,7 @@ import {passCycleStarts} from '@/lib/operations/pass-history';
 import { courseGroup, type Imported } from '@/lib/operations/course-label';
 import { correctedLegacy, type LegacyCorrection } from '@/lib/operations/legacy-correction';
 import { attendanceSequence } from '@/lib/operations/attendance-sequence';
+import { forecastHistory } from '@/lib/operations/attendance-forecast';
 import type { Account, Attendance } from '@/lib/operations/model';
 import { courseLifecycle } from '@/lib/operations/lifecycle';
 import { importSources } from '@/lib/operations/import-cache';
@@ -94,8 +95,13 @@ export async function GET(request: Request) {
     const referenceRevision = lessonReferences.docs.find(d => d.id === month)?.data().revision || '';
     const canonical=Object.fromEntries(canonicalLedgers.docs.map(d=>[d.id,{seed:d.data().seed,records:[...priorAttendance.docs,...attendance.docs].filter(r=>r.data().studentId===d.id).map(r=>({...r.data(),id:r.id}) as Attendance),invoices:invoiceRows.filter(i=>i.studentId===d.id),today:seoulDay()}]));
     const canonicalAccounts=rows(accounts).map(value=>{const a=value as Account,c=canonical[a.id];if(!c)return a;const p=projectLessonLedger(a,c.seed,c.records,c.invoices,seoulDay());return {...a,remaining:p.currentRemaining,previousMakeups:p.previousMakeups,currentMakeups:p.currentMakeups,upcomingPasses:p.passes.filter(v=>v.invoiceId&&v.start>seoulDay()).map(v=>({start:v.start,remaining:v.remaining}))};});
-    const priorSequence = attendanceSequence(accounts.docs.map(d=>({...d.data(),id:d.id}) as Account), priorAttendance.docs.map(d=>d.data() as Attendance), allLegacy.filter(r=>r.day<beforeMonth), {canonical,positions:{},references:references.filter(r=>r.day<beforeMonth),cycleStarts:cycleStarts.filter(r=>r.day<beforeMonth)});
-    const sequenceContext = { canonical, references:references.filter(r=>r.day>=beforeMonth && r.day<forecastEnd), referenceRevision, positions: priorSequence.positions, missedLessons: priorSequence.missedLessons, cycleFirstDays: priorSequence.cycleFirstDays, firstLessonTimes: priorSequence.firstLessonTimes, cycleStarts:cycleStarts.filter(r=>r.day>=beforeMonth && r.day<end.toISOString().slice(0,10)) };
+    const priorRows = priorAttendance.docs.map(d => ({...d.data(), id:d.id}) as Attendance);
+    const priorSequence = attendanceSequence(canonicalAccounts, priorRows, allLegacy.filter(r=>r.day<beforeMonth), {canonical,positions:{},references:references.filter(r=>r.day<beforeMonth),cycleStarts:cycleStarts.filter(r=>r.day<beforeMonth)});
+    const today = seoulDay();
+    const history = beforeMonth > today
+      ? forecastHistory(canonicalAccounts, priorRows, allLegacy, {canonical, references, cycleStarts}, today, beforeMonth)
+      : undefined;
+    const sequenceContext = { forecastHistory:history, canonical, references:references.filter(r=>r.day>=beforeMonth && r.day<forecastEnd), referenceRevision, positions: priorSequence.positions, missedLessons: priorSequence.missedLessons, cycleFirstDays: priorSequence.cycleFirstDays, firstLessonTimes: priorSequence.firstLessonTimes, cycleStarts:cycleStarts.filter(r=>r.day>=beforeMonth && r.day<end.toISOString().slice(0,10)) };
     const makeupBookings = [...priorAttendance.docs, ...attendance.docs].flatMap(d => {const r=d.data() as Attendance;return [...(['makeup','makeup_reserved'].includes(r.status||'')&&r.relatedDay?[{studentId:r.studentId,day:r.day,relatedDay:r.relatedDay}]:[]),...(r.additionalMakeups||[]).filter(m=>m.status!=='cancelled').map(m=>({studentId:r.studentId,day:r.day,relatedDay:m.relatedDay,additionalId:m.id}))];});
     const unpaidCycleKeys = [...new Set(priorAttendance.docs.map(d=>d.data()).filter(r=>r.status==='present' && r.unpaidCycleStart).map(r=>`${r.studentId}_${r.unpaidCycleStart}`))];
     return Response.json({ makeupBookings, cancelledInvoiceKeys:invoiceRows.filter(i=>i.status==='cancelled'&&(i.lessonDate||i.cycleStart)).map(i=>`${i.studentId}_${i.lessonDate||i.cycleStart}`), unpaidCycleKeys, ...(revision ? { revision } : {}), day, sequenceContext, legacyAttendance: allLegacy.filter(r=>r.day.startsWith(`${month}-`)), configured: noticeConfigured(), students: students.docs.flatMap<Snapshot['students'][number]>(d => {

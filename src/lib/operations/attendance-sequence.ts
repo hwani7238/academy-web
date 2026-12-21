@@ -10,6 +10,13 @@ import {receiptComplete} from './pass-settlement';
 
 export type CanonicalSequence = {seed:LessonLedgerSeed;records:Attendance[];invoices:Invoice[];today:string};
 export type SequenceContext = {
+  forecastHistory?: {
+    positions: Record<string, number>;
+    records: Attendance[];
+    legacy: NonNullable<Snapshot['legacyAttendance']>;
+    references: LessonReference[];
+    cycleStarts: { studentId: string; day: string }[];
+  };
   canonical?:Record<string,CanonicalSequence>;
   references?: LessonReference[];
   referenceRevision?: string;

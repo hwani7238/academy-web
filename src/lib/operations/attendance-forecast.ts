@@ -3,12 +3,46 @@ import type { Account, Attendance, Snapshot } from './model';
 import { plannedLesson, lessonUnitsOn } from './schedule';
 import { legacyAttendanceAppearance } from './attendance-appearance';
 import { passCycleStarts } from './pass-history';
+import type { SequenceContext } from './attendance-sequence';
+
+// A future month's recorded positions already include any bookings before that
+// month. For courses without a full ledger, replay the gap from today's opening
+// position so saved events and projected lessons interleave exactly once.
+export function forecastHistory(
+  accounts: Account[], records: Attendance[], legacy: NonNullable<Snapshot['legacyAttendance']>,
+  { canonical, references = [], cycleStarts }: Pick<SequenceContext, 'canonical' | 'references' | 'cycleStarts'>,
+  today: string, monthStart: string,
+): SequenceContext['forecastHistory'] {
+  const courses = accounts.filter(a => a.active && a.schedule && !canonical?.[a.id]);
+  if (!courses.length) return;
+  const ids = new Set(courses.map(a => a.id));
+  const past = (r: {studentId: string; day: string}) => ids.has(r.studentId) && r.day < today;
+  const gap = (r: {studentId: string; day: string}) => ids.has(r.studentId) && r.day >= today && r.day < monthStart;
+  const opening = attendanceSequence(courses, records.filter(past), legacy.filter(past), {
+    positions: {}, references: references.filter(past), cycleStarts: cycleStarts.filter(past),
+  });
+  return {
+    positions: Object.fromEntries(courses.map(a => [a.id, opening.positions[a.id] ?? 0])),
+    records: records.filter(gap), legacy: legacy.filter(gap),
+    references: references.filter(gap), cycleStarts: cycleStarts.filter(gap),
+  };
+}
 
 // Preview only: projected lessons never enter the attendance ledger or balance.
 export function attendanceForecastSequence(
   accounts: Account[], records: Attendance[], legacy: NonNullable<Snapshot['legacyAttendance']>,
   context: Snapshot['sequenceContext'], dates: string[], today: string,
 ) {
+  const history = context?.forecastHistory;
+  if (history && context) {
+    records = [...history.records, ...records];
+    legacy = [...history.legacy, ...legacy];
+    context = {
+      ...context, positions: {...context.positions, ...history.positions},
+      references: [...history.references, ...(context.references || [])],
+      cycleStarts: [...history.cycleStarts, ...context.cycleStarts],
+    };
+  }
   const occupied = new Set([...records.filter(r=>!r.additionalOnly), ...legacy.filter(r=>!context?.canonical?.[r.studentId]||r.day<context.canonical[r.studentId].seed.from), ...(context?.references || []).filter(r=>!context?.canonical?.[r.studentId])].map(row => `${row.studentId}_${row.day}`));
   // A later month's snapshot contains only that month's visible attendance.
   // Keep earlier ledger records authoritative when projecting from today, so a
@@ -20,9 +54,9 @@ export function attendanceForecastSequence(
   const projected: (Pick<Attendance, 'studentId' | 'day' | 'units' | 'status'> & {projected:true})[] = [];
   for (const account of accounts) {
     if (!account.active || !account.schedule) continue;
-    // Include the unseen portion of a pending pass when viewing a later month.
+    // Include intervening lessons only when we can reconstruct the earlier days.
     const previewDates = new Set(dates);
-    if ((account.nextPass || account.ledgerVersion===2) && dates.length) {
+    if ((account.nextPass || account.ledgerVersion===2 || context?.canonical?.[account.id] || history?.positions[account.id] !== undefined) && dates.length) {
       const last = [...dates].sort().at(-1)!;
       for (let t = Date.parse(today); t <= Date.parse(last); t += 86400000) previewDates.add(new Date(t).toISOString().slice(0, 10));
     }
