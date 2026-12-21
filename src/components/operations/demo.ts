@@ -1,3 +1,4 @@
+import {changeCalendar} from '@/lib/operations/academy-calendar';
 import {lessonUnitsOn} from '@/lib/operations/schedule';
 import {invoiceReviewPatch,invoiceReviewRevision} from '@/lib/operations/invoice-review';
 import {passInvoice,allocatedPass,lessonPass,nextRecordedCycle,paymentPass} from '@/lib/operations/pass-link';
@@ -33,6 +34,10 @@ export function sample(): Snapshot {
   return { legacyAttendance, sequenceContext: {positions:Object.fromEntries(accounts.map(a=>[a.id, a.planUnits-a.remaining])),cycleStarts:[]}, accounts, students: accounts.map(({ id, name, phone, sourceStudentId, subject, attendanceGroup }) => ({ id, name, phone, sourceStudentId, subject, attendanceGroup, instruments: subject ? [subject] : [] })), attendance: [], invoices: [], payments: [], notices: [], devices: [], day: seoulDay(), configured: false };
 }
 export function demoAction(current: Snapshot, input: Record<string, unknown>): { data: Snapshot; result: Record<string, unknown> } {
+  if(input.action==='setAcademyClosure'){
+    const academyCalendar=changeCalendar(current.academyCalendar,String(input.day),input.closed as boolean,input.expectedUpdatedAt,seoulDay());
+    return {data:{...current,academyCalendar},result:{ok:true}};
+  }
   if(input.action==='saveStudentInfo'){
     const target=current.students.find(s=>s.id===input.studentId&&(s.sourceStudentId||s.id)===input.sourceStudentId);
     if(!target)throw Error('학생을 찾을 수 없습니다.');

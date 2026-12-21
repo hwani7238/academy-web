@@ -47,7 +47,7 @@ export function placeTimetableLesson(old:LessonSchedule|undefined,input:Record<s
   if((old?.updatedAt||'')!==(input.expectedUpdatedAt||''))throw Error('수업 일정이 변경됐습니다. 다시 배치해주세요.');
   const to=validDay(input.to),from=input.from?validDay(input.from):undefined,startTime=String(input.time||'');
   if(to<today || (from && from<today))throw Error('오늘 이후 날짜에 배치해주세요. 다음 주로 넘겨서 설정할 수 있어요.');
-  if(academyClosed(to))throw Error('학원 휴원일에는 수업을 배치할 수 없습니다.');
+  if(academyClosed(to, old?.calendar))throw Error('학원 휴원일에는 수업을 배치할 수 없습니다.');
   if(!/^(1[0-9]|2[01]):[0-5]0$/.test(startTime))throw Error('10:00~21:50 사이에서 10분 단위로 선택해주세요.');
   const original=from?plannedLesson(old,from):null;
   if(from&&!original)throw Error('옮길 수업이 변경됐습니다. 다시 확인해주세요.');

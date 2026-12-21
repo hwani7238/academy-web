@@ -235,3 +235,15 @@
 
 /* Separate the absence group from arrivals and students still expected. */
 .whee-ops tr.daily-absence-start>td{border-top:4px solid #f2b8b8}
+
+.whee-ops .monthly-table thead .academy-day-toggle{display:block;width:100%;min-width:0;padding:2px 0;color:inherit;background:transparent;border:0;border-radius:5px;font:inherit;line-height:inherit;box-shadow:none}
+.whee-ops .monthly-table thead .academy-day-toggle:is(:hover,:focus-visible){background:#dbeafe;outline:2px solid #7198db;outline-offset:-2px}
+.whee-ops .monthly-table thead th.academy-closed{background:#ffe2e2!important;color:#b42333}
+.whee-ops .monthly-table .academy-closed .academy-day-label{color:#b42333;font-weight:800}
+.whee-ops .monthly-table td.academy-closed{background:#fff2f2!important}
+.whee-ops .monthly-table td.academy-closed button:disabled:empty{border:0;background:transparent;cursor:default}
+.whee-ops .academy-closure-dialog{width:min(420px,94vw);max-height:90dvh;overflow:auto}
+.whee-ops .academy-closure-dialog p{margin:12px 0;line-height:1.6;overflow-wrap:anywhere}
+.whee-ops .academy-closure-dialog select{width:100%}
+.whee-ops .closure-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:#f1f5fa;border-radius:8px;padding:12px}
+.whee-ops .closure-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:20px}

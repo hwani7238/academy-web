@@ -11,7 +11,7 @@ function load(file, dependency) {
   return exports;
 }
 test('combined endpoint authorizes first; unchanged revision skips all ledger queries; full refresh reads a pre-snapshot revision', async () => {
-  let authorized = false, revisionStamp = 'one', scheduleStamp = 'schedule-one', invoiceStamp = 'invoice-one'; const reads = [];
+  let calendarStamp = '', authorized = false, revisionStamp = 'one', scheduleStamp = 'schedule-one', invoiceStamp = 'invoice-one'; const reads = [];
   const query = name => ({
     orderBy(field){this.field=field;return this;},limit(){return this;},select(){return this;},where(){return this;},
     async get(){reads.push(name);return {docs:name==='opsInvoices'?[{id:'invoice',data:()=>({updatedAt:invoiceStamp}),updateTime:invoiceStamp}]:name==='opsAttendance'&&this.field==='updatedAt'?[{id:'private-id',data:()=>({updatedAt:'time'}),updateTime:revisionStamp}]:name==='opsAccounts'&&this.field==='schedule.updatedAt'?[{id:'private-course',data:()=>({schedule:{updatedAt:scheduleStamp}}),updateTime:scheduleStamp}]:[]};},
@@ -19,7 +19,7 @@ test('combined endpoint authorizes first; unchanged revision skips all ledger qu
   const hash = value => createHash('sha256').update(value).digest('hex');
   const timing = {measure:async(_name,work)=>work(),header:()=>''};
   const {GET} = load('src/app/api/operations/route.ts', name => {
-    if(name.endsWith('/auth')) return {manager:async()=>{if(!authorized)throw Error('unauthorized');},database:()=>({collection:query}),hash,failure:e=>{if(authorized)throw e;return Response.json({}, {status:401})}};
+    if(name.endsWith('/auth')) return {manager:async()=>{if(!authorized)throw Error('unauthorized');},database:()=>({collection:query,doc:()=>({get:async()=>({data:()=>({updatedAt:calendarStamp})})})}),hash,failure:e=>{if(authorized)throw e;return Response.json({}, {status:401})}};
     if(name.endsWith('/revision')) return load('src/lib/operations/revision.ts',{hash,seoulDay:()=> '2026-09-30'});
     if(name.endsWith('/server-timing')) return {serverTiming:()=>timing};
     if(name.endsWith('/import-cache'))return {importSources:async()=>({docs:[]})};
@@ -38,6 +38,10 @@ test('combined endpoint authorizes first; unchanged revision skips all ledger qu
   assert.ok(reads.includes('opsAccounts')); reads.length=0;
   const same=await (await GET(request(snapshot.revision))).json();
   assert.deepEqual(same,{unchanged:true,revision:snapshot.revision}); assert.deepEqual(reads,['opsInvoices','opsAccounts','opsLessonReferences','opsAttendance','opsAccounts','opsLegacyCorrections']);
+  calendarStamp='new-closure';
+  const modified=await (await GET(request(snapshot.revision))).json();
+  assert.notEqual(modified.revision,snapshot.revision);assert.equal(modified.academyCalendar.updatedAt,calendarStamp);
+  calendarStamp='';
   scheduleStamp='schedule-two'; reads.length=0;
   const scheduleChanged=await(await GET(request(snapshot.revision))).json();
   assert.ok(scheduleChanged.students);assert.notEqual(scheduleChanged.revision,snapshot.revision);

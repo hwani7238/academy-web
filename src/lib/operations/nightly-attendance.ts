@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { database } from './auth';
 import { type Account, seoulDay } from './model';
+import { calendarPath, withCalendar, type AcademyCalendar } from './academy-calendar';
 import { plannedLesson } from './schedule';
 import { recordAttendance } from './service';
 
@@ -19,13 +20,14 @@ export async function closeNightlyAttendance(units: 0 | 1) {
   const startedAt = new Date().toISOString();
   await runRef.set({ day, startedAt, status: 'running', units });
   try {
-    const [accounts, recorded] = await Promise.all([
+    const [calendar, accounts, recorded] = await Promise.all([
+      db.doc(calendarPath).get(),
       db.collection('opsAccounts').where('active', '==', true).get(),
       db.collection('opsAttendance').where('day', '==', day).get(),
     ]);
     const recordedIds = new Set(recorded.docs.filter(row=>!row.data().additionalOnly||(row.data().additionalMakeups||[]).some((m:{status:string})=>m.status==='makeup')).map(row => row.data().studentId));
     const candidates = accounts.docs.map(row => ({ ...row.data(), id: row.id }) as Account)
-      .filter(account => !recordedIds.has(account.id) && plannedLesson(account.schedule, day));
+      .filter(account => !recordedIds.has(account.id) && plannedLesson(withCalendar(account,calendar.data() as AcademyCalendar | undefined).schedule, day));
     let cancelled = 0, skipped = 0, next = 0;
     const failures: { studentId: string; error: string }[] = [];
     await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, async () => {

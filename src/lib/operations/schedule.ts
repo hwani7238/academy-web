@@ -2,7 +2,7 @@ import { seoulDay, validDay, type Attendance } from './model';
 import { academyClosed } from './academy-calendar';
 export type LessonTime = { start: string; end: string };
 export type ScheduleRule = { start: string; weekdays: number[]; unitsByWeekday?: Record<string, number>; times?: Record<string, LessonTime> };
-export type LessonSchedule = { rules: ScheduleRule[]; moves: { from: string; to: string; time?: LessonTime }[]; updatedAt: string };
+export type LessonSchedule = { calendar?: import('./academy-calendar').AcademyCalendar; rules: ScheduleRule[]; moves: { from: string; to: string; time?: LessonTime }[]; updatedAt: string };
 export const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 export const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
 export function ruleOn(schedule: LessonSchedule | undefined, day: string) {
@@ -19,7 +19,7 @@ export function scheduleSummary(schedule: LessonSchedule | undefined, today: str
   return { label: ruleOn(schedule, today) ? scheduleLabel(schedule, today) : upcoming.length ? '적용 예정' : '요일 설정', upcoming };
 }
 export function plannedLesson(schedule: LessonSchedule | undefined, day: string): { origin: string; moved: boolean } | null {
-  if (!schedule || academyClosed(day)) return null;
+  if (!schedule || academyClosed(day, schedule.calendar)) return null;
   const moved = schedule.moves.find(m=>m.to===day);
   if (moved) return { origin: moved.from, moved: true };
   if (schedule.moves.some(m=>m.from===day)) return null;
@@ -59,7 +59,7 @@ export function moveLesson(old: LessonSchedule | undefined, input: Record<string
   const from=validDay(input.from),to=validDay(input.to);
   if (from<today || to<today) throw Error('오늘 이후 수업만 옮길 수 있습니다.');
   if (from===to) throw Error('옮길 날짜를 다르게 선택해주세요.');
-  if (academyClosed(to)) throw Error('학원 휴원일에는 수업을 옮길 수 없습니다. 다른 날짜를 선택해주세요.');
+  if (academyClosed(to, old?.calendar)) throw Error('학원 휴원일에는 수업을 옮길 수 없습니다. 다른 날짜를 선택해주세요.');
   const lesson=plannedLesson(old,from);
   if (!lesson) throw Error('옮길 수업이 없습니다.');
   if (plannedLesson(old,to)) throw Error('그 날짜에는 이미 수업이 예정되어 있습니다. 다른 날짜를 선택해주세요.');

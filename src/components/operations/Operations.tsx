@@ -1,4 +1,5 @@
 'use client';
+import {withCalendar} from '@/lib/operations/academy-calendar';
 import {DailyLessonStatus} from './DailyLessonStatus';
 import {plannedLesson} from '@/lib/operations/schedule';
 import { waitingStatusPriority } from '@/lib/teacher-attendance';
@@ -48,7 +49,10 @@ const time = (v: string) => new Date(v).toLocaleString('ko-KR', { timeZone: 'Asi
 const STATUS: Record<string, string> = { queued: '발송 대기', blocked: '설정 필요', processing: '처리 중 · 결과 확인', submitted: 'NHN 접수', failed: '발송 실패', unknown: '결과 확인 필요', cancelled: '취소', expired: '발송 기한 지남', demo: '체험 기록', review: '청구 확인 필요' };
 type Panel = { type: 'balance'; row: Account; requestId: string } | { type: 'account'; id: string; initial?: Account; invoice?: Invoice } | { type: 'adjust'; row: Attendance } | { type: 'payment'; row: Invoice; requestId: string } | null;
 export function Operations({ demo = false }: { demo?: boolean }) {
-  const [data, setData] = useState<Snapshot | null>(() => demo ? sample() : null); const dataRef = useRef(data); const refreshVersion = useRef(0); const mutation = useRef(false); const pendingRefresh = useRef(false); const latestRefresh = useRef<() => void>(() => {});
+  const [rawData, setData] = useState<Snapshot | null>(() => demo ? sample() : null); const dataRef = useRef(rawData);
+  const data = useMemo(() => rawData?.academyCalendar
+    ? {...rawData, accounts:rawData.accounts.map(a=>withCalendar(a,rawData.academyCalendar))}
+    : rawData, [rawData]); const refreshVersion = useRef(0); const mutation = useRef(false); const pendingRefresh = useRef(false); const latestRefresh = useRef<() => void>(() => {});
   const [user, setUser] = useState<User | null>(null); const [authReady, setAuthReady] = useState(demo);
   const [tab, setTab] = useState(demo ? 'today' : 'monthly'); const [day, setDay] = useState(seoulDay()); const [search, setSearch] = useState('');
   const [lifecycleTarget,setLifecycleTarget]=useState<{student:Snapshot['students'][number];status:'paused'|'withdrawn'}|null>(null);

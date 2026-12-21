@@ -97,3 +97,65 @@ test('illness date ranges preserve existing attendance and keep zero deductions'
  const rows=rangeAttendance(input,{id:'p',name:'test'},[],new Set(),'a');assert.equal(rows.length,3);assert.ok(rows.every(r=>r.status==='excused_sick'&&r.units===0));
  assert.throws(()=>rangeAttendance(input,{id:'p',name:'test'},[{id:'p_2026-12-02',day:'2026-12-02',status:'present',units:2}],new Set(),'a'),/개별/);
 });
+
+test('owner closures are atomic, skip lessons for every course and reopen without changing records',async()=>{
+ const s=setup(), {academyClosed,calendarPath,withCalendar}=s.load('academy-calendar');
+ const {attendanceForecast}=s.load('attendance-forecast'), {dailyExpectedLessons}=s.load('daily-roster');
+ const now=s.load('model').seoulDay(), offset=n=>new Date(Date.parse(now)+86400000*n).toISOString().slice(0,10);
+ const day=offset(7), next=offset(14), weekday=new Date(day).getUTCDay();
+ const schedule={rules:[{start:now,weekdays:[weekday]}],moves:[],updatedAt:'a'};
+ const a={id:'one',planUnits:8,remaining:4,active:true,schedule};
+ const b={...a,id:'two',schedule:{...schedule,rules:[{start:now,weekdays:[weekday],unitsByWeekday:{[weekday]:2}}]}};
+ const courses=[a,b],students=courses.map(({id})=>({id}));
+ for(const account of courses)s.records.set('opsAccounts/'+account.id,structuredClone(account));
+ s.records.set('opsPayments/p',{amount:160000,studentId:'one'});
+ s.records.set('opsAttendance/one_'+now,{studentId:'one',day:now,status:'present',units:1});
+ const original=structuredClone(s.records);
+ const input={day,closed:true,expectedUpdatedAt:''};
+ const set=values=>s.service.setAcademyClosure(values,'owner');
+ await assert.rejects(set({...input,day:'2027-02-30'}),/날짜/);
+ await assert.rejects(set({...input,day:offset(-1)}),/지난 날짜/);
+ await assert.rejects(set({...input,closed:'false'}),/휴원/);
+ const {academyCalendar:calendar}=await set(input);
+ assert.equal(academyClosed(day,s.records.get(calendarPath)),true);
+ const view=cal=>courses.map(c=>withCalendar(c,cal));
+ const forecast=cal=>attendanceForecast(view(cal),[],[],{positions:{one:4,two:4},cycleStarts:[]},[day,next],day);
+ assert.deepEqual(dailyExpectedLessons({accounts:view(calendar),students,attendance:[]},day),[]);
+ assert.deepEqual([...forecast(calendar)],[['one_'+next,'5'],['two_'+next,'5·6']]);
+ await assert.rejects(set({...input,closed:false}),/변경됐습니다/);
+ await assert.rejects(s.service.saveSchedule({action:'moveLesson',studentId:'one',from:next,to:day,expectedUpdatedAt:'a'},'owner'),/휴원/);
+ const {academyCalendar:reopened}=await set({...input,closed:false,expectedUpdatedAt:calendar.updatedAt});
+ assert.equal(academyClosed(day,reopened),false);
+ assert.equal(forecast(reopened).get('two_'+next),'7·8');
+ for(const [key,value] of original)assert.deepEqual(s.records.get(key),value);
+ assert.equal([...s.records.keys()].filter(k=>k.startsWith('opsAudit/')).length,2);
+});
+
+test('closure protects reservations, manual attendance and concurrent nightly writes',async()=>{
+ const s=setup();await s.seed('a',8);
+ const day=s.load('model').seoulDay(),key='opsAttendance/a_'+day;
+ const input={day,closed:true,expectedUpdatedAt:''};
+ for(const row of [{status:'present',units:1},{status:'makeup_reserved',units:0},{status:'paused',units:0,additionalMakeups:[{status:'makeup_reserved'}]}]){
+  s.records.set(key,{...row,day,studentId:'a'});
+  await assert.rejects(s.service.setAcademyClosure(input,'owner'),/출결·보강/);
+  assert.deepEqual(s.records.get(key),{...row,day,studentId:'a'});
+ }
+ s.records.delete(key);
+ await s.service.setAcademyClosure(input,'owner');
+ await assert.rejects(s.service.checkIn('a','1234','device:test'),/휴원일/);
+ const attendance={studentId:'a',day,status:'present',units:1,expectedUpdatedAt:''};
+ await assert.rejects(s.service.recordAttendance(attendance,'owner'),/휴원일/);
+ assert.deepEqual((await s.service.recordAttendance({...attendance,status:'late_cancel'},'night','scheduled-close')).attendance,[]);
+ assert.equal(s.records.has(key),false);
+ assert.equal(s.records.get('opsAccounts/a').remaining,8);
+});
+
+test('built-in holiday exceptions can be reopened and closed again independently',()=>{
+ const {changeCalendar,academyClosed}=setup().load('academy-calendar');
+ const opened=changeCalendar(undefined,'2026-12-25',false,'','2026-12-21');
+ assert.equal(academyClosed('2026-12-25',opened),false);
+ assert.equal(academyClosed('2027-01-01',opened),true);
+ const reset=changeCalendar(opened,'2026-12-25',true,opened.updatedAt,'2026-12-21');
+ assert.deepEqual(reset.overrides,{});
+ assert.equal(academyClosed('2026-12-25',reset),true);
+});

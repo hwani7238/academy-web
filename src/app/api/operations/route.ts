@@ -10,6 +10,7 @@ import {billingHorizon} from '@/lib/operations/upcoming-billing';
 import {passCycleStarts} from '@/lib/operations/pass-history';
 import { courseGroup, type Imported } from '@/lib/operations/course-label';
 import { correctedLegacy, type LegacyCorrection } from '@/lib/operations/legacy-correction';
+import { calendarPath, type AcademyCalendar } from '@/lib/operations/academy-calendar';
 import { attendanceSequence } from '@/lib/operations/attendance-sequence';
 import { forecastHistory } from '@/lib/operations/attendance-forecast';
 import type { Account, Attendance } from '@/lib/operations/model';
@@ -32,9 +33,10 @@ export async function GET(request: Request) {
     validDay(day);
     const params = new URL(request.url).searchParams;
     // Older clients can still request an unconditional snapshot.
+    const calendar = await timing.measure('calendar', () => db.doc(calendarPath).get());
     let revision: string | undefined;
     if (params.get('sync') === '1') {
-      revision = await timing.measure('revision', () => operationsRevision(db));
+      revision = await timing.measure('revision', () => operationsRevision(db,calendar.data()?.updatedAt));
       if (params.get('since') === revision) return Response.json({ unchanged: true, revision }, { headers: { 'Cache-Control': 'no-store', 'Server-Timing': timing.header() } });
     }
     const month = day.slice(0, 7); const end = new Date(`${month}-01T00:00:00Z`); end.setUTCMonth(end.getUTCMonth() + 1);
@@ -104,7 +106,7 @@ export async function GET(request: Request) {
     const sequenceContext = { forecastHistory:history, canonical, references:references.filter(r=>r.day>=beforeMonth && r.day<forecastEnd), referenceRevision, positions: priorSequence.positions, missedLessons: priorSequence.missedLessons, cycleFirstDays: priorSequence.cycleFirstDays, firstLessonTimes: priorSequence.firstLessonTimes, cycleStarts:cycleStarts.filter(r=>r.day>=beforeMonth && r.day<end.toISOString().slice(0,10)) };
     const makeupBookings = [...priorAttendance.docs, ...attendance.docs].flatMap(d => {const r=d.data() as Attendance;return [...(['makeup','makeup_reserved'].includes(r.status||'')&&r.relatedDay?[{studentId:r.studentId,day:r.day,relatedDay:r.relatedDay}]:[]),...(r.additionalMakeups||[]).filter(m=>m.status!=='cancelled').map(m=>({studentId:r.studentId,day:r.day,relatedDay:m.relatedDay,additionalId:m.id}))];});
     const unpaidCycleKeys = [...new Set(priorAttendance.docs.map(d=>d.data()).filter(r=>r.status==='present' && r.unpaidCycleStart).map(r=>`${r.studentId}_${r.unpaidCycleStart}`))];
-    return Response.json({ makeupBookings, cancelledInvoiceKeys:invoiceRows.filter(i=>i.status==='cancelled'&&(i.lessonDate||i.cycleStart)).map(i=>`${i.studentId}_${i.lessonDate||i.cycleStart}`), unpaidCycleKeys, ...(revision ? { revision } : {}), day, sequenceContext, legacyAttendance: allLegacy.filter(r=>r.day.startsWith(`${month}-`)), configured: noticeConfigured(), students: students.docs.flatMap<Snapshot['students'][number]>(d => {
+    return Response.json({ academyCalendar:calendar.data() as AcademyCalendar | undefined, makeupBookings, cancelledInvoiceKeys:invoiceRows.filter(i=>i.status==='cancelled'&&(i.lessonDate||i.cycleStart)).map(i=>`${i.studentId}_${i.lessonDate||i.cycleStart}`), unpaidCycleKeys, ...(revision ? { revision } : {}), day, sequenceContext, legacyAttendance: allLegacy.filter(r=>r.day.startsWith(`${month}-`)), configured: noticeConfigured(), students: students.docs.flatMap<Snapshot['students'][number]>(d => {
       const raw = d.data(); const base = { phoneUpdatedAt:raw.phoneUpdatedAt || '', courseUpdatedAt:raw.courseUpdatedAt || '', name: raw.name || '학생', phone: raw.phone || '', ...(raw.lifecycle ? { lifecycle: raw.lifecycle } : {}) };
       // Preserve existing single-account balances; do not silently duplicate them.
       if (accountById.has(d.id)) { const account = accountById.get(d.id)!; const attendanceGroup = courseGroup({ ...account, name: account.name || base.name }, raw, sourcesByStudent.get(d.id)); return [{ ...base, id: d.id, lifecycle:courseLifecycle(raw,d.id), instruments: service.studentSubjects(raw), ...(attendanceGroup ? { attendanceGroup } : {}) }]; }
@@ -120,6 +122,7 @@ export async function POST(request: Request) {
     sameOrigin(request); const actor = await manager(request); const input = await request.json();
     const apply=async()=>{
     switch (input.action) {
+      case 'setAcademyClosure': return Response.json({ok:true, ...await service.setAcademyClosure(input,actor)});
       case 'reconcileInvoiceContracts': return Response.json(await reconcileInvoiceContracts(input,actor));
       case 'saveLedgerSheetSource': return Response.json(await saveLedgerSheetSource(input,actor));
       case 'migrateLessonLedger': return Response.json(await migrateLessonLedger(input,actor));

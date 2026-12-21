@@ -1,5 +1,6 @@
 import {hasCompletedAttendance} from '@/lib/operations/additional-makeups';
 import { validAttendanceDay } from '@/lib/attendance-date';
+import { calendarPath, withCalendar, type AcademyCalendar } from '@/lib/operations/academy-calendar';
 import { dailyExpectedLessons } from '@/lib/operations/daily-roster';
 import type { Account, Attendance } from '@/lib/operations/model';
 import {after} from 'next/server';
@@ -62,7 +63,8 @@ export async function GET(request: Request) {
     const arrivals = candidates.map(doc=>{const row=doc.data(),account=accountById.get(row.studentId);return teacherArrival(doc.id,row,account,ownerById.get(String(account?.sourceStudentId || row.studentId)),day);})
       .filter((row): row is TeacherArrival=>row!==null).sort((a,b)=>(a.arrivalAt || 'z').localeCompare(b.arrivalAt || 'z') || a.name.localeCompare(b.name,'ko'));
     const arrived = new Set(arrivals.map(r=>r.studentId));
-    const expected = dailyExpectedLessons({accounts:activeAccounts.map(d=>({...d.data(),id:d.id}) as Account),students:activeAccounts.map(d=>({id:d.id,lifecycle:courseLifecycle(ownerById.get(String(d.data()?.sourceStudentId||d.id))||{},d.id)})),attendance:records.docs.map(d=>d.data() as Attendance)},day);
+    const calendar = (await db.doc(calendarPath).get()).data() as AcademyCalendar | undefined;
+    const expected = dailyExpectedLessons({accounts:activeAccounts.map(d=>withCalendar({...d.data(),id:d.id} as Account,calendar)),students:activeAccounts.map(d=>({id:d.id,lifecycle:courseLifecycle(ownerById.get(String(d.data()?.sourceStudentId||d.id))||{},d.id)})),attendance:records.docs.map(d=>d.data() as Attendance)},day);
     const waiting:TeacherWaiting[] = [];
     for(const lesson of expected){
       if(arrived.has(lesson.studentId))continue;

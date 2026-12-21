@@ -15,6 +15,7 @@ import {placeTimetableLesson,placeRegularTimetableLesson} from './timetable';
 import { legacyAttendanceAppearance } from './attendance-appearance';
 import { guardianPhone, contactAccount } from './student-contact';
 import { invoiceForPlan } from './plan-invoice';
+import { academyClosed, calendarPath, changeCalendar, conflictsWithClosure, withCalendar, type AcademyCalendar } from './academy-calendar';
 import { plannedLesson, lessonUnitsOn } from './schedule';
 import { paymentDateInput } from './billing-display';
 import { reviewBalance, type BalanceAudit, type BalanceSource } from './balance-review';
@@ -38,6 +39,29 @@ const text = (value: unknown, max = 500) => typeof value === 'string' ? value.tr
 function audit(tx: Transaction, db: Firestore, actor: string, action: string, studentId: string, detail: object) {
   tx.create(db.collection('opsAudit').doc(), { actor, action, studentId, detail, at: now() });
 }
+async function readCalendar(tx:Transaction, db:Firestore) {
+  return (await tx.get(db.doc(calendarPath))).data() as AcademyCalendar | undefined;
+}
+
+export async function setAcademyClosure(input: Record<string,unknown>, actor: string) {
+  const day = validDay(input.day), db = database();
+  return db.runTransaction(async tx => {
+    const current = await readCalendar(tx, db);
+    const calendar = changeCalendar(current, day, input.closed as boolean, input.expectedUpdatedAt, seoulDay());
+    if (input.closed) {
+      const rows = await tx.get(db.collection('opsAttendance').where('day', '==', day));
+      const conflicts = rows.docs.map(d=>d.data() as Attendance).filter(conflictsWithClosure);
+      if (conflicts.length) throw Error('출결·보강 기록이 있는 학생이 있습니다. 먼저 출석표에서 확인해주세요. ' +
+        conflicts.slice(0,5).map(r=>r.name || '이름 미확인').join(', ') + (conflicts.length>5?' 외 '+(conflicts.length-5)+'건':''));
+      const book = (await tx.get(db.doc('opsLessonReferences/'+day.slice(0,7)))).data();
+      if (book?.references?.some((r:{day:string})=>r.day===day)) throw Error('해당 날짜의 장부 회차를 먼저 확인해주세요.');
+    }
+    tx.set(db.doc(calendarPath),calendar);
+    audit(tx,db,actor,'academy-closure','',{day,wasClosed:academyClosed(day,current),closed:input.closed});
+    return {academyCalendar:calendar};
+  });
+}
+
 function initializeLessonLedger(tx:Transaction,db:Firestore,account:Account,invoice:Invoice){
  const used=account.planUnits-account.remaining,start=invoice.lessonDate||invoice.cycleStart!;
  if(!Number.isInteger(used)||used<0||used>account.planUnits)throw Error('처음 사용할 횟수를 확인해주세요.');
@@ -266,6 +290,7 @@ async function registerArrival(studentId: string, digits: string, actor: string,
   const invoiceId = randomUUID();
   return db.runTransaction(async tx => {
     if (teacher && (teacher.day !== seoulDay() || day !== teacher.day)) throw new HttpError(409, '날짜가 변경됐습니다. 새로고침해주세요.');
+    if (academyClosed(day,await readCalendar(tx,db))) throw new HttpError(409,'오늘은 학원 휴원일입니다.');
     const [accountSnap, attended] = await Promise.all([tx.get(ref), tx.get(attendanceRef)]);
     let account = accountSnap.data() as Account | undefined;
     if (!account?.active || (!teacher && !account.checkinSuffixes.includes(digits))) throw new HttpError(404, '등록된 학생을 찾을 수 없습니다.');
@@ -593,7 +618,8 @@ export async function recordAttendanceRange(input:Record<string,unknown>,actor:s
    }
   }
   const previous=records.filter(d=>d.exists).map(d=>d.data() as Attendance);
-  const attendance=rangeAttendance(input,account,previous,legacyDays,now());
+  const calendar=await readCalendar(tx,db);
+  const attendance=rangeAttendance(input,account,previous,legacyDays,now()).filter(r=>r.status==='cancelled'||!academyClosed(r.day,calendar));
   if(attendance.length){const all=(await tx.get(db.collection('opsAttendance').where('studentId','==',studentId))).docs.map(d=>d.data() as Attendance);if(all.some(r=>r.additionalMakeups?.some(m=>m.status==='makeup'&&attendance.some(a=>a.day===m.relatedDay&&a.status!==previous.find(p=>p.day===a.day)?.status))))throw Error('이 기간에 추가 보강과 연결된 원수업이 있습니다. 추가 보강을 먼저 취소한 뒤 수정해주세요.');}
   for(const row of attendance)tx.set(db.doc(`opsAttendance/${row.id}`),row);
   if(attendance.length)audit(tx,db,actor,'attendance-range',studentId,{start:input.start,end:input.end,status:input.status,rangeId:input.rangeId,days:attendance.map(r=>r.day),before:previous});
@@ -610,11 +636,13 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     const ref = db.doc(`opsAttendance/${id}`); const accountRef = db.doc(`opsAccounts/${studentId}`);
     const [previous, accountSnap] = await Promise.all([tx.get(ref), tx.get(accountRef)]);
     const old = previous.data() as Attendance | undefined; let account = accountSnap.data() as Account | undefined;
+    const closed = academyClosed(values.day, await readCalendar(tx,db));
+    if (closed && !policy && values.status!=='cancelled' && values.day>=seoulDay()) throw Error('학원 휴원일에는 출결을 등록할 수 없습니다.');
     // This trusted server-only policy is checked inside the same transaction as
     // the write, so a concurrent check-in or schedule/lifecycle edit wins safely.
     if (policy === 'scheduled-close') {
       const skipped = { attendance: [] as Attendance[], accounts: [] as Account[], invoices: [] as Invoice[] };
-      if ((previous.exists&&!old?.additionalOnly) || old?.additionalMakeups?.some(m=>m.status==='makeup') || !account?.active || values.day !== seoulDay() || !plannedLesson(account.schedule, values.day)) return skipped;
+      if (closed || (previous.exists&&!old?.additionalOnly) || old?.additionalMakeups?.some(m=>m.status==='makeup') || !account?.active || values.day !== seoulDay() || !plannedLesson(account.schedule, values.day)) return skipped;
       const owner = await tx.get(db.doc(`students/${account.sourceStudentId || studentId}`));
       if (!owner.exists || enrollmentState(courseLifecycle(owner.data()!, studentId), values.day) !== 'active') return skipped;
       if (account.importId) {
@@ -690,6 +718,7 @@ export async function saveAdditionalMakeups(input:Record<string,unknown>,actor:s
  await db.runTransaction(async tx=>{
   const [a,r,prior]=await Promise.all([tx.get(accountRef),tx.get(ref),tx.get(auditRef)]);
   if(prior.exists){if(prior.data()?.digest!==digest)throw Error('이미 처리한 요청과 내용이 다릅니다.');return;}
+  if(!cancelId && academyClosed(day,await readCalendar(tx,db))) throw Error('학원 휴원일에는 보강을 등록할 수 없습니다.');
   const account=a.data() as Account|undefined,old=r.data() as Attendance|undefined;
   if(!account)throw Error('먼저 수강 등록을 해주세요.');
   if((old?.updatedAt||'')!==(input.expectedUpdatedAt||''))throw Error('다른 화면에서 출결이 변경됐습니다. 새로고침 후 다시 확인해주세요.');
@@ -939,6 +968,11 @@ export async function saveSchedule(input: Record<string, unknown>, actor: string
   if(!account)throw Error('먼저 수강 등록을 완료해주세요.');
   const stamp=new Date(Math.max(Date.now(),Date.parse(account.schedule?.updatedAt||'')+1||0)).toISOString();
   let schedule;
+  const calendar = await readCalendar(tx,db);
+  if (input.action==='moveLesson' || input.action==='placeTimetableLesson') {
+   if (academyClosed(validDay(input.to),calendar) || (input.from && academyClosed(validDay(input.from),calendar)))
+    throw Error('학원 휴원일에는 수업을 이동할 수 없습니다.');
+  }
   if(input.action==='placeRegularTimetableLesson'){
    const source=(await tx.get(db.doc(`students/${account.sourceStudentId||id}`))).data();
    if(!source || !account.active || enrollmentState(courseLifecycle(source,id))!=='active')throw Error('휴원·퇴원 또는 중지된 과목은 시간표에 배치할 수 없습니다.');
@@ -948,7 +982,7 @@ export async function saveSchedule(input: Record<string, unknown>, actor: string
    const to=validDay(input.to),from=input.from?validDay(input.from):undefined;
    if(!source || !account.active || enrollmentState(courseLifecycle(source,id),to)!=='active')throw Error('휴원·퇴원 또는 중지된 과목은 시간표에 배치할 수 없습니다.');
    const records=(await Promise.all([...new Set([to,...(from?[from]:[])])].map(day=>tx.get(db.doc(`opsAttendance/${id}_${day}`))))).filter(d=>d.exists).map(d=>d.data() as Attendance);
-   schedule=placeTimetableLesson(account.schedule,input,records,stamp);
+   schedule=placeTimetableLesson(withCalendar(account,calendar).schedule,input,records,stamp);
   }else if(input.action==='moveLesson'){
    const from=validDay(input.from),to=validDay(input.to);
    const records=(await Promise.all([from,to].map(day=>tx.get(db.doc(`opsAttendance/${id}_${day}`))))).filter(d=>d.exists).map(d=>d.data() as Attendance);
@@ -959,8 +993,9 @@ export async function saveSchedule(input: Record<string, unknown>, actor: string
      if([from,to].includes(cell.day) && cell.day<=(source.attendanceCutoffs?.[cell.day.slice(0,7)]||source.asOf) && !records.some(r=>r.day===cell.day && r.status==='cancelled'))throw Error('이전 장부 기록이 있는 날짜는 옮길 수 없습니다.');
     }
    }
-   schedule=moveLesson(account.schedule,input,records,stamp);
+   schedule=moveLesson(withCalendar(account,calendar).schedule,input,records,stamp);
   }else schedule=changeSchedule(account.schedule,input,stamp);
+  delete schedule.calendar;
   tx.update(ref,{schedule});
   audit(tx,db,actor,input.action==='moveLesson'?'move-lesson':'lesson-schedule',id,{before:account.schedule||null,after:schedule});
   return {accounts:[{...account,id,schedule}]};
@@ -1092,11 +1127,14 @@ export async function prepareUpcomingInvoice(input:Record<string,unknown>,actor:
   if(linked)return {...linked.data(),id:linked.id} as Invoice;
   const lesson=(await tx.get(db.doc(`opsAttendance/${id}_${day}`))).data();
   if(lesson?.passId){const existing=all.docs.find(d=>(d.data().passId||d.id)===lesson.passId);if(existing)return {...existing.data(),id:existing.id} as Invoice;throw Error('출석에 연결된 수강권을 먼저 확인해주세요.');}
-  await requireUnpaidLedgerFirst(tx,db,account,all.docs.map(d=>({...d.data(),id:d.id}) as Invoice),day);
+  const calendar = await readCalendar(tx,db);
+  if(academyClosed(day,calendar))throw Error('휴원일에는 예정 수업을 청구할 수 없습니다.');
+  const scheduledAccount=withCalendar(account,calendar);
+  await requireUnpaidLedgerFirst(tx,db,scheduledAccount,all.docs.map(d=>({...d.data(),id:d.id}) as Invoice),day);
   if(all.docs.some(d=>d.id===invoiceId))throw Error('취소한 청구가 있는 날짜입니다. 기존 청구 내역을 확인해주세요.');
   if(account.updatedAt!==input.expectedUpdatedAt||(account.schedule?.updatedAt||'')!==(input.expectedScheduleUpdatedAt||''))throw Error('출결 또는 수강 정보가 변경됐습니다. 다시 확인해주세요.');
   if(account.nextPass)throw Error('다음 수강권의 예약 청구를 확인해주세요.');
-  if(day>today&&!plannedLesson(account.schedule,day))throw Error('수업 예정일이 변경됐습니다. 출석표를 확인해주세요.');
+  if(day>today&&!plannedLesson(scheduledAccount.schedule,day))throw Error('수업 예정일이 변경됐습니다. 출석표를 확인해주세요.');
   requireClearPassLinks(all.docs.map(d=>({...d.data(),id:d.id}) as Invoice));
   if(all.docs.some(d=>d.data().status==='open'&&!d.data().lessonDate&&!d.data().cycleStart))throw Error('날짜 미확인 청구를 먼저 확인해주세요.');
   const stamp=now();const invoice:Invoice=passInvoice({id:invoiceId,studentId:id,name:account.name,units:account.planUnits,amount:account.planAmount,paid:0,status:'open',needsReview:false,createdAt:stamp,lessonDate:day},false,stamp);
@@ -1135,7 +1173,11 @@ export async function monthlyPayment(input:Record<string,unknown>,actor:string){
   }
   if(account.updatedAt!==input.expectedUpdatedAt)throw Error('수강 정보가 변경됐습니다. 창을 닫고 다시 확인해주세요.');
   if(old&&(!selectedId||(old.updatedAt||'')!==(input.expectedInvoiceUpdatedAt||'')))throw Error('청구가 변경됐습니다. 창을 닫고 다시 확인해주세요.');
-  if(!old)await requireUnpaidLedgerFirst(tx,db,account,all.docs.map(d=>({...d.data(),id:d.id}) as Invoice),day);
+  if(!old){
+   const calendar=await readCalendar(tx,db);
+   if(day>=seoulDay() && academyClosed(day,calendar))throw Error('휴원일에는 예정 수업을 청구할 수 없습니다.');
+   await requireUnpaidLedgerFirst(tx,db,withCalendar(account,calendar),all.docs.map(d=>({...d.data(),id:d.id}) as Invoice),day);
+  }
   if(!old){requireClearPassLinks(all.docs.map(d=>({...d.data(),id:d.id}) as Invoice));if(all.docs.some(d=>d.data().status!=='cancelled'&&(!d.data().lessonDate&&!d.data().cycleStart||d.data().allocationState==='pending'||d.data().reservedPass)))throw Error('미사용 청구 또는 선납 수강권이 이미 있습니다. 기존 청구를 확인한 뒤 연결해주세요.');}
   const stamp=new Date(Math.max(Date.now(),(Date.parse(old?.updatedAt||'')||0)+1)).toISOString();let invoice=old||monthlyInvoice(account,invoiceId,day,input,stamp);
   let remaining=account.remaining;

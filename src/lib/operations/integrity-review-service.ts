@@ -1,3 +1,4 @@
+import {calendarPath,withCalendar,type AcademyCalendar} from './academy-calendar';
 import {database,hash} from './auth';
 import {readCourseLedgerEvidence} from './course-ledger-service';
 import {integrityLegacy,type IntegritySource} from './integrity-service';
@@ -28,6 +29,8 @@ export async function runIntegrityReview(actor:string,options:{ids?:string[];sch
  if(!acquired)return {...await getIntegrityStatus(),busy:true};
  try{
   const previous=((await db.doc(statePath).get()).data()||{}) as Stored,source=await readBatch(ids),batch=source.items;
+  const calendar = (await db.doc(calendarPath).get()).data() as AcademyCalendar | undefined;
+  for (const {e} of batch) e.account = withCalendar(e.account,calendar);
   const results=batch.map(({e,ctx})=>{const older=(previous.entries?.[e.account.id]?.issues||[]).filter(i=>i.kind==='attendance-missing').map(i=>i.day);return reviewAccount(e,ctx,options.scheduled?day:reviewDay(now),[day,...older],startedAt);});
   // Month-end includes every receipt, including withdrawn/inactive accounts.
   const months=new Set(full?(previous.dirtyMonths||[]).filter(m=>/^\d{4}-(0[1-9]|1[0-2])$/.test(m)&&lastDayOfMonth(m)<=day):[]);
