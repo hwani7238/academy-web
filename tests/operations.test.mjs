@@ -4148,3 +4148,65 @@ test('first advance makeup starts a reserved changed-size pass once at its origi
  const result=s.records.get('opsAccounts/advance');assert.equal(result.remaining,3);assert.equal(result.planUnits,4);assert.equal(result.nextPass,null);assert.equal(result.currentPassStart,'2026-12-17');
  await s.service.monthlyPayment(firstAdvancePayment(s,'reserved-receipt',100000),'owner');assert.equal(s.records.get('opsAccounts/advance').remaining,3);
 });
+
+
+async function singleBookingFixture(t,id='single'){
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-22T07:00:00Z')});
+ const s=setup();await s.seed(id,8);
+ const a=s.records.get('opsAccounts/'+id);a.schedule={rules:[{start:'2026-12-01',weekdays:[5],times:{5:{start:'15:00',end:'16:00'}}}],moves:[],updatedAt:'schedule-v1'};
+ return {...s,id,book:()=>s.service.saveSchedule({action:'saveSingleLesson',studentId:id,day:'2026-12-24',units:1,note:'Christmas replacement',expectedUpdatedAt:s.records.get('opsAccounts/'+id).schedule.updatedAt},'owner')};
+}
+test('single lesson booking forecasts once, appears in roster, and changes no attendance, credits or receipts',async t=>{
+ const s=await singleBookingFixture(t),before=structuredClone(s.records.get('opsAccounts/'+s.id));await s.book();
+ const a=s.records.get('opsAccounts/'+s.id);assert.equal(a.remaining,8);assert.deepEqual(a.schedule.rules,before.schedule.rules);
+ assert.equal([...s.records.keys()].filter(k=>/^ops(Attendance|Invoices|Payments)\//.test(k)).length,0);
+ const {plannedLesson,lessonUnitsOn,changeSchedule}=s.load('schedule');assert.equal(plannedLesson(a.schedule,'2026-12-24').single,true);assert.equal(lessonUnitsOn(a.schedule,'2026-12-24'),1);assert.equal(plannedLesson(a.schedule,'2026-12-31'),null);assert.equal(plannedLesson(a.schedule,'2026-12-25'),null);
+ const roster=s.load('daily-roster').dailyExpectedLessons({accounts:[a],students:[{id:s.id}],attendance:[]},'2026-12-24');assert.equal(roster[0].status,'waiting');assert.equal(roster[0].lessonTime,'');
+ const seq=s.load('attendance-forecast').attendanceForecastSequence([a],[],[],{positions:{[s.id]:0},cycleStarts:[]},['2026-12-24','2026-12-25','2026-12-31'],'2026-12-22');assert.equal(seq.forecast.get(s.id+'_2026-12-24'),'1');assert.equal(seq.forecast.has(s.id+'_2026-12-25'),false);
+ const changed=changeSchedule(a.schedule,{start:'2026-12-22',weekdays:[1],expectedUpdatedAt:a.schedule.updatedAt},'next');assert.deepEqual(changed.singleLessons,a.schedule.singleLessons);
+});
+test('single lesson reservation charges once on kiosk arrival, including duplicate and manual confirmation',async t=>{
+ const s=await singleBookingFixture(t);await s.book();t.mock.timers.setTime(new Date('2026-12-24T06:00:00Z').getTime());
+ await s.service.checkIn(s.id,'1234','device');await s.service.checkIn(s.id,'1234','device');
+ const r=s.records.get('opsAttendance/'+s.id+'_2026-12-24');assert.equal(r.units,1);assert.equal(s.records.get('opsAccounts/'+s.id).remaining,7);
+ await s.service.recordAttendance({studentId:s.id,day:r.day,status:'present',units:1,expectedUpdatedAt:r.updatedAt},'owner');assert.equal(s.records.get('opsAccounts/'+s.id).remaining,7);
+});
+test('single lesson manual attendance charges only after attendance and cancels back to the original balance',async t=>{
+ const s=await singleBookingFixture(t);await s.book();t.mock.timers.setTime(new Date('2026-12-24T06:00:00Z').getTime());
+ await s.service.recordAttendance({studentId:s.id,day:'2026-12-24',status:'present',units:1},'owner');assert.equal(s.records.get('opsAccounts/'+s.id).remaining,7);
+ const r=s.records.get('opsAttendance/'+s.id+'_2026-12-24');await s.service.recordAttendance({studentId:s.id,day:r.day,status:'cancelled',units:0,expectedUpdatedAt:r.updatedAt},'owner');assert.equal(s.records.get('opsAccounts/'+s.id).remaining,8);
+});
+test('single lesson no-show is excluded from nightly deduction and a stale scheduled-close call',async t=>{
+ const s=await singleBookingFixture(t);await s.book();t.mock.timers.setTime(new Date('2026-12-24T13:05:00Z').getTime());
+ const result=await s.load('nightly-attendance').closeNightlyAttendance(1);assert.equal(result.checked,0);assert.equal(result.cancelled,0);
+ const stale=await s.service.recordAttendance({studentId:s.id,day:'2026-12-24',status:'late_cancel',units:1},'system','scheduled-close');assert.equal(stale.attendance.length,0);assert.equal(s.records.get('opsAccounts/'+s.id).remaining,8);assert.equal(s.records.has('opsAttendance/'+s.id+'_2026-12-24'),false);
+ for(const status of ['absent','late_cancel'])await assert.rejects(s.service.recordAttendance({studentId:s.id,day:'2026-12-24',status,units:status==='absent'?0:1},'owner'),/단발/);
+});
+test('single lesson duplicate, conflicting, closed, stale and inactive bookings reject atomically',async t=>{
+ const s=await singleBookingFixture(t);await s.book();
+ const base={action:'saveSingleLesson',studentId:s.id,day:'2026-12-24',units:1,expectedUpdatedAt:s.records.get('opsAccounts/'+s.id).schedule.updatedAt};
+ for(const patch of [{},{day:'2026-12-25'},{day:'2026-12-21'},{day:'2027-01-08'},{day:'2026-12-26',expectedUpdatedAt:'stale'},{day:'2026-12-26',units:0},{day:'2026-12-26',units:1.5}]){const before=structuredClone(s.records);await assert.rejects(s.service.saveSchedule({...base,...patch},'owner'));assert.deepEqual(s.records,before);}
+ s.records.set('opsAttendance/'+s.id+'_2026-12-26',{studentId:s.id,day:'2026-12-26',status:'absent',units:0});await assert.rejects(s.service.saveSchedule({...base,day:'2026-12-26'},'owner'),/기록/);
+ s.records.get('opsAccounts/'+s.id).active=false;await assert.rejects(s.service.saveSchedule({...base,day:'2026-12-27'},'owner'),/수강 중/);
+});
+test('single lesson cancel or move never changes balance or recurring weekdays',async t=>{
+ const s=await singleBookingFixture(t);await s.book();let a=s.records.get('opsAccounts/'+s.id);const rules=structuredClone(a.schedule.rules);
+ await s.service.saveSchedule({action:'moveLesson',studentId:s.id,from:'2026-12-24',to:'2026-12-26',expectedUpdatedAt:a.schedule.updatedAt},'owner');
+ a=s.records.get('opsAccounts/'+s.id);assert.equal(a.schedule.singleLessons[0].day,'2026-12-26');assert.deepEqual(a.schedule.rules,rules);assert.equal(a.remaining,8);
+ await s.service.saveSchedule({action:'saveSingleLesson',studentId:s.id,day:'2026-12-26',cancel:true,expectedUpdatedAt:a.schedule.updatedAt},'owner');a=s.records.get('opsAccounts/'+s.id);assert.deepEqual(a.schedule.singleLessons,[]);assert.equal(a.remaining,8);
+});
+test('single lesson canonical booking preserves rights until actual attendance and cannot be cancelled after attending',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-22T07:00:00Z')});const s=await canonicalServiceFixture();
+ const before=structuredClone(s.records.get('opsPayments/receipt'));
+ await s.service.saveSchedule({action:'saveSingleLesson',studentId:'v2',day:'2026-12-24',units:1,expectedUpdatedAt:''},'owner');
+ assert.equal(s.records.get('opsAccounts/v2').remaining,1);assert.deepEqual(s.records.get('opsPayments/receipt'),before);
+ t.mock.timers.setTime(new Date('2026-12-24T06:00:00Z').getTime());await s.service.recordAttendance({studentId:'v2',day:'2026-12-24',status:'present',units:1},'owner');assert.equal(s.records.get('opsAccounts/v2').remaining,0);
+ const a=s.records.get('opsAccounts/v2');await assert.rejects(s.service.saveSchedule({action:'saveSingleLesson',studentId:'v2',day:'2026-12-24',cancel:true,expectedUpdatedAt:a.schedule.updatedAt},'owner'),/출결/);assert.equal(a.remaining,0);
+});
+test('single lesson respects custom closures even without a recurring schedule',async t=>{
+ const s=await singleBookingFixture(t);delete s.records.get('opsAccounts/'+s.id).schedule;
+ s.records.set('opsAcademyCalendar/days',{overrides:{'2026-12-24':true},updatedAt:'calendar-v1'});
+ const before=structuredClone(s.records);
+ await assert.rejects(s.service.saveSchedule({action:'saveSingleLesson',studentId:s.id,day:'2026-12-24',units:1,expectedUpdatedAt:''},'owner'),/휴원일/);
+ assert.deepEqual(s.records,before);
+});

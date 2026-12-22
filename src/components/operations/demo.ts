@@ -12,7 +12,7 @@ import { invoiceForPlan } from '@/lib/operations/plan-invoice';
 import { legacyAttendanceAppearance } from '@/lib/operations/attendance-appearance';
 import { paymentDateInput } from '@/lib/operations/billing-display';
 import { correctedLegacy, legacyCorrectionInput } from '@/lib/operations/legacy-correction';
-import { changeSchedule, moveLesson } from '@/lib/operations/schedule';
+import { changeSchedule, moveLesson, saveSingleLesson } from '@/lib/operations/schedule';
 import { rangeAttendance } from '@/lib/operations/attendance-range';
 import { enrollmentState, lifecycleInput, deleteOrRestoreEnrollment } from '@/lib/operations/lifecycle';
 import { correctedArrival } from '@/lib/operations/attendance-time';
@@ -97,10 +97,10 @@ export function demoAction(current: Snapshot, input: Record<string, unknown>): {
     if(!account||account.updatedAt!==input.expectedUpdatedAt)throw Error('수강 정보가 변경됐습니다. 다시 확인해주세요.');
     account.passHistory=passHistoryInput(input.history,account.planUnits);account.updatedAt=at;
     data.sequenceContext={...data.sequenceContext,positions:data.sequenceContext?.positions||{},cycleStarts:[...(data.sequenceContext?.cycleStarts||[]).filter(r=>r.studentId!==account.id),...passCycleStarts([account])]};
-  } else if(input.action==='saveSchedule'||input.action==='moveLesson'||input.action==='placeTimetableLesson'||input.action==='placeRegularTimetableLesson'){
+  } else if(input.action==='saveSingleLesson'||input.action==='saveSchedule'||input.action==='moveLesson'||input.action==='placeTimetableLesson'||input.action==='placeRegularTimetableLesson'){
     if(!account)throw Error('먼저 수강 등록을 완료해주세요.');
     const stamp=new Date(Math.max(Date.now(),Date.parse(account.schedule?.updatedAt||'')+1||0)).toISOString();
-    account.schedule=input.action==='placeRegularTimetableLesson'?placeRegularTimetableLesson(account.schedule,input,stamp):input.action==='placeTimetableLesson'?placeTimetableLesson(account.schedule,input,data.attendance.filter(r=>r.studentId===account.id),stamp):input.action==='moveLesson'?moveLesson(account.schedule,input,data.attendance.filter(r=>r.studentId===account.id),stamp):changeSchedule(account.schedule,input,stamp);
+    account.schedule=input.action==='saveSingleLesson'?saveSingleLesson(account.schedule,input,data.attendance.filter(r=>r.studentId===account.id),stamp):input.action==='placeRegularTimetableLesson'?placeRegularTimetableLesson(account.schedule,input,stamp):input.action==='placeTimetableLesson'?placeTimetableLesson(account.schedule,input,data.attendance.filter(r=>r.studentId===account.id),stamp):input.action==='moveLesson'?moveLesson(account.schedule,input,data.attendance.filter(r=>r.studentId===account.id),stamp):changeSchedule(account.schedule,input,stamp);
   } else if(input.action==='updateStudentPhone'){
     const source=String(input.sourceStudentId),siblings=data.students.filter(s=>(s.sourceStudentId||s.id)===source),target=siblings.find(s=>s.id===input.studentId);
     if(!target)throw Error('학생을 찾을 수 없습니다.');

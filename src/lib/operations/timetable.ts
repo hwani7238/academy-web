@@ -66,6 +66,7 @@ export function placeTimetableLesson(old:LessonSchedule|undefined,input:Record<s
     end=`${String(Math.floor(endMinutes/60)).padStart(2,'0')}:${String(endMinutes%60).padStart(2,'0')}`;
   }
   const time={start:startTime,end};
+  if(original?.single && old)return {...old,singleLessons:old.singleLessons!.map(r=>r.day===from?{...r,day:to,time}:r).sort((a,b)=>a.day.localeCompare(b.day)),updatedAt:stamp};
   if(original?.moved && old){
     const moves=old.moves.filter(m=>m.from!==original.origin);
     moves.push({from:original.origin,to,time});

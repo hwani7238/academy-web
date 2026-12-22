@@ -23,7 +23,7 @@ import { plannedLesson, lessonUnitsOn } from './schedule';
 import { paymentDateInput } from './billing-display';
 import { reviewBalance, type BalanceAudit, type BalanceSource } from './balance-review';
 import { correctedLegacy, legacyCorrectionInput, type LegacyCorrection } from './legacy-correction';
-import { changeSchedule, moveLesson } from './schedule';
+import { changeSchedule, moveLesson, saveSingleLesson, singleLessonOn } from './schedule';
 import { attendanceDays, rangeAttendance } from './attendance-range';
 import { enrollmentState, lifecycleInput, courseLifecycle, deleteOrRestoreEnrollment } from './lifecycle';
 import { checkInName, courseGroup, courseSubject, resolveImportedSubjects } from './course-label';
@@ -373,6 +373,7 @@ export async function adjust(input: Record<string, unknown>, actor: string) {
     if (attendance.status === 'makeup_reserved' && units !== 0) throw new Error('보강 예약은 월별 출석표에서 보강 완료로 변경해주세요.');
     if (attendance.status === 'cancelled' && units !== 0) throw new Error('취소 기록은 월별 출석표에서 상태를 먼저 변경해주세요.');
     const ref = db.doc(`opsAccounts/${attendance.studentId}`); const account = (await tx.get(ref)).data() as Account;
+    if(singleLessonOn(account.schedule,attendance.day)&&units>0&&(attendance.status||'present')!=='present')throw Error('단발 수업은 실제 출석할 때만 차감합니다. 오지 않는 경우 단발 수업 예약을 취소해주세요.');
     const currentInvoice = account.openInvoiceId ? await tx.get(db.doc(`opsInvoices/${account.openInvoiceId}`)) : null;
     const passes=(await tx.get(db.collection('opsInvoices').where('studentId','==',account.id))).docs.map(d=>d.data() as Invoice);
     const records=(await tx.get(db.collection('opsAttendance').where('studentId','==',account.id))).docs.map(d=>d.data() as Attendance);
@@ -685,6 +686,7 @@ export async function recordAttendanceRange(input:Record<string,unknown>,actor:s
  return db.runTransaction(async tx=>{
   const account=(await tx.get(db.doc(`opsAccounts/${studentId}`))).data() as Account|undefined;
   if(!account)throw Error('먼저 수강 설정을 저장해주세요.');
+  if(input.status!=='cancelled'&&days.some(day=>singleLessonOn(account.schedule,day)))throw Error('선택한 기간에 단발 수업 예약이 있습니다. 해당 예약을 먼저 취소해주세요.');
   const [records,imports]=await Promise.all([
    Promise.all(days.map(day=>tx.get(db.doc(`opsAttendance/${studentId}_${day}`)))),
    tx.get(db.collection('opsImports').where('matchedStudentId','==',account.sourceStudentId || studentId)),
@@ -722,7 +724,7 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     // the write, so a concurrent check-in or schedule/lifecycle edit wins safely.
     if (policy === 'scheduled-close') {
       const skipped = { attendance: [] as Attendance[], accounts: [] as Account[], invoices: [] as Invoice[] };
-      if (closed || (previous.exists&&!old?.additionalOnly) || old?.additionalMakeups?.some(m=>m.status==='makeup') || !account?.active || values.day !== seoulDay() || !plannedLesson(account.schedule, values.day)) return skipped;
+      if (closed || singleLessonOn(account?.schedule,values.day) || (previous.exists&&!old?.additionalOnly) || old?.additionalMakeups?.some(m=>m.status==='makeup') || !account?.active || values.day !== seoulDay() || !plannedLesson(account.schedule, values.day)) return skipped;
       const owner = await tx.get(db.doc(`students/${account.sourceStudentId || studentId}`));
       if (!owner.exists || enrollmentState(courseLifecycle(owner.data()!, studentId), values.day) !== 'active') return skipped;
       if (account.importId) {
@@ -731,6 +733,7 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
       }
     }
     if (!account) throw new Error('먼저 수강 설정을 저장해주세요.');
+    if(singleLessonOn(account.schedule,values.day)&&!['present','cancelled'].includes(values.status))throw Error('단발 수업은 실제 출석할 때만 차감합니다. 오지 않는 경우 단발 수업 예약을 취소해주세요.');
     const currentInvoice = account.openInvoiceId ? await tx.get(db.doc(`opsInvoices/${account.openInvoiceId}`)) : null;
     if (old && Object.entries(values).every(([k,v]) => (old as unknown as Record<string, unknown>)[k] === v)) return { attendance:[old], accounts:[account], invoices: currentInvoice?.exists ? [{...currentInvoice.data(),id:currentInvoice.id} as Invoice] : [] };
     if (policy!=='scheduled-close' && (old?.updatedAt || '') !== (input.expectedUpdatedAt || '')) throw new Error('다른 화면에서 기록이 변경됐습니다. 새로고침 후 다시 확인해주세요.');
@@ -1054,7 +1057,12 @@ export async function saveSchedule(input: Record<string, unknown>, actor: string
    if (academyClosed(validDay(input.to),calendar) || (input.from && academyClosed(validDay(input.from),calendar)))
     throw Error('학원 휴원일에는 수업을 이동할 수 없습니다.');
   }
-  if(input.action==='placeRegularTimetableLesson'){
+  if(input.action==='saveSingleLesson'){
+   const source=(await tx.get(db.doc(`students/${account.sourceStudentId||id}`))).data(),day=validDay(input.day);
+   if(!source||!account.active||enrollmentState(courseLifecycle(source,id),day)!=='active')throw Error('수강 중인 학생만 단발 수업을 예약할 수 있습니다.');
+   const row=(await tx.get(db.doc(`opsAttendance/${id}_${day}`))).data() as Attendance|undefined;
+   schedule=saveSingleLesson({...account.schedule,rules:account.schedule?.rules||[],moves:account.schedule?.moves||[],updatedAt:account.schedule?.updatedAt||'',calendar},input,row?[row]:[],stamp);
+  }else if(input.action==='placeRegularTimetableLesson'){
    const source=(await tx.get(db.doc(`students/${account.sourceStudentId||id}`))).data();
    if(!source || !account.active || enrollmentState(courseLifecycle(source,id))!=='active')throw Error('휴원·퇴원 또는 중지된 과목은 시간표에 배치할 수 없습니다.');
    schedule=placeRegularTimetableLesson(account.schedule,input,stamp);
