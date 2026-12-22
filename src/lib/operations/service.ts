@@ -1,3 +1,5 @@
+import {projectLessonLedger} from './lesson-ledger';
+import {realignPasses} from './attendance-pair';
 import {correctCurrentPassBoundary,currentPassInvoiceForDay} from './pass-boundary';
 import { teacherAttendanceCourse } from '../teacher-attendance';
 import {invoiceAwaitingStart,requireInvoiceContract,requireUnusedInvoice} from './invoice-contract';
@@ -600,6 +602,82 @@ export async function releaseBlocked(actor: string) {
 }
 
 // A whole date range is validated before any writes; marking leave never changes balances.
+/** Change an already charged lesson into an absence + its completed makeup.
+ * No ordinary edit is allowed to bypass the pre-migration balance guard. */
+export async function correctAttendancePair(input:Record<string,unknown>,actor:string) {
+  const studentId=key(input.studentId),day=validDay(input.day),target=validDay(input.makeupDay),today=seoulDay();
+  const start=input.firstDay?validDay(input.firstDay):'',db=database();
+  if(target<=day||target>today||start>day)throw Error('원수업 이후 실제 보강한 날짜와 수강권 시작일을 확인해주세요.');
+  return db.runTransaction(async tx=>{
+    const ref=db.doc('opsAccounts/'+studentId),targetId=studentId+'_'+target;
+    const [snap,attendance,calendar,book,ledger,notice]=await Promise.all([
+      tx.get(ref),tx.get(db.collection('opsAttendance').where('studentId','==',studentId)),readCalendar(tx,db),
+      tx.get(db.doc('opsLessonReferences/'+target.slice(0,7))),tx.get(db.doc('opsCourseLedgers/'+studentId)),
+      tx.get(db.doc('opsNotices/attendance_'+studentId+'_'+day)),
+    ]);
+    const account=snap.data() as Account|undefined;
+    if(!account||!account.active)throw Error('수강 상태를 먼저 확인해주세요.');
+    const rows=attendance.docs.map(d=>({...d.data(),id:d.id}) as Attendance);
+    const source=rows.find(r=>r.day===day);
+    const seed=ledger.data()?.seed;
+    if(!source||source.id!==studentId+'_'+day||source.units!==1||(source.status||'present')!=='present'||
+       source.relatedDay||source.range||source.additionalOnly||source.passAllocations?.length||
+       source.additionalMakeups?.some(m=>m.status!=='cancelled')||seed?.deferredDays?.includes(day)||
+       (source.updatedAt||'')!==input.expectedUpdatedAt)
+      throw Error('1회 차감된 정규 출석을 다시 선택해주세요.');
+    if(academyClosed(target,calendar))throw Error('휴원일에는 보강할 수 없습니다.');
+    if(rows.some(r=>r.day===target||r.day===day&&r.id!==source.id||r.relatedDay===day&&r.status!=='cancelled'||
+        r.additionalMakeups?.some(m=>m.relatedDay===day&&m.status!=='cancelled'))||
+       book.data()?.references?.some((r:Attendance)=>r.studentId===studentId&&r.day===target)||
+       seed?.history?.some((r:Attendance)=>r.day===target))
+      throw Error('기존 출결이나 보강 예약이 있습니다. 중복 여부를 확인해주세요.');
+    const imported=account.importId?(await tx.get(db.doc('opsImports/'+account.importId))).data():null;
+    if(imported&&target<=(imported.attendanceCutoffs?.[target.slice(0,7)]||imported.asOf||'')&&
+      imported.history?.some((h:{cells:Attendance[]})=>h.cells?.some(r=>r.day===target)))
+      throw Error('보강일에 이전 장부 출결이 있습니다.');
+    let plan:ReturnType<typeof realignPasses>|undefined;
+    if(start){
+      if(seed)throw Error('이관 수강권의 날짜는 수강권 관리에서 확인해주세요.');
+      const [bills,payments]=await Promise.all(['opsInvoices','opsPayments'].map(c=>tx.get(db.collection(c).where('studentId','==',studentId))));
+      plan=realignPasses(account,rows,bills.docs.map(d=>({...d.data(),id:d.id}) as Invoice),
+        payments.docs.map(d=>({...d.data(),id:d.id}) as Payment),start,today);
+      if(plan.assignments.length+plan.links.length>400)throw Error('확인할 수업이 너무 많습니다. 기간을 줄여주세요.');
+    }
+    const stamp=now(),passId=plan?.assignments.find(a=>a.id===source.id)?.passId||source.passId;
+    const absent:Attendance={...source,status:'absent',notificationSuppressed:true,updatedAt:stamp,...(passId?{passId}:{})};
+    delete absent.arrivalAt;
+    const makeup:Attendance={id:targetId,studentId,name:account.name,day:target,relatedDay:day,units:0,status:'makeup',
+      at:stamp,updatedAt:stamp,note:'원수업에서 1회 차감',notificationSuppressed:true,source:'manual',...(passId?{passId}:{})};
+    if(seed){
+      if(day<seed.from||seed.deferredDays?.includes(target))throw Error('이관 이전 수업이나 회차를 미룬 날짜는 먼저 수강권에서 확인해주세요.');
+      const bills=(await tx.get(db.collection('opsInvoices').where('studentId','==',studentId))).docs.map(d=>({...d.data(),id:d.id}) as Invoice);
+      const before=projectLessonLedger(account,seed,rows,bills,today);
+      const after=projectLessonLedger(account,seed,[...rows.filter(r=>r.id!==source.id),absent,makeup],bills,today,day);
+      const balances=(p:typeof after)=>JSON.stringify(p.passes.map(i=>[i.id,i.start,i.remaining,i.charged]));
+      if(after.issues.length||after.currentRemaining!==account.remaining||balances(before)!==balances(after)||
+        after.passes.some(p=>p.actual&&!p.invoiceId&&!p.id.startsWith('opening_')))
+        throw Error('기존 수강권의 시작일 또는 잔여가 달라집니다. 수강권 연결을 먼저 확인해주세요.');
+    }
+    const preview={day,target,before:account.remaining,after:plan?.patch.remaining??account.remaining,links:plan?.links||[]};
+    const token=hash(JSON.stringify([studentId,source.updatedAt,account.updatedAt,preview,plan]));
+    if(input.action==='previewAttendancePair')return {preview,token};
+    if(input.action!=='correctAttendancePair'||input.token!==token)throw Error('기록이 바뀌었습니다. 변경 내역을 다시 확인해주세요.');
+    tx.set(db.doc('opsAttendance/'+source.id),absent);
+    tx.create(db.doc('opsAttendance/'+targetId),makeup);
+    if(['blocked','queued'].includes(notice.data()?.status))tx.update(notice.ref,{status:'cancelled',error:'원수업 결석으로 정정'});
+    if(plan){
+      for(const a of plan.assignments)if(a.id!==source.id&&a.from!==a.passId)
+        tx.update(db.doc('opsAttendance/'+a.id),{passId:a.passId,updatedAt:stamp});
+      for(const i of plan.links)if(i.from!==i.to)
+        tx.update(db.doc('opsInvoices/'+i.id),{lessonDate:i.to,cycleStart:i.to,updatedAt:stamp});
+      tx.update(ref,{...plan.patch,updatedAt:stamp});
+    }
+    audit(tx,db,actor,'correct-attendance-pair',studentId,{source,makeup,preview,assignments:plan?.assignments||[],
+      previousStart:account.currentPassStart||'',previousHistory:account.passHistory||[],chargedBefore:1,chargedAfter:1});
+    return {preview};
+  });
+}
+
 export async function recordAttendanceRange(input:Record<string,unknown>,actor:string) {
  const studentId=key(input.studentId),days=attendanceDays(input.start,input.end),db=database();
  return db.runTransaction(async tx=>{

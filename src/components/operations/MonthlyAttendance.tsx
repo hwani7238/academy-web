@@ -153,7 +153,11 @@ export function MonthlyAttendance({ data, day, busy, loading, onDayChange, save 
       <label>기록 사유·비고 (선택)<textarea maxLength={500} value={note} onChange={e => setNote(e.target.value)} placeholder="예: 결석 후 보강, 원래 수업에서 이미 차감하여 이번에는 0회" /></label>
       <p className="notice">현재 잔여 {account?.remaining}회 → 저장 후 {canonicalPreview?.currentRemaining ?? ((account?.remaining || 0) + (current?.units || 0) - units)}회<br />{canonicalPreview?canonicalPreview.issues.length?canonicalPreview.issues.join(" / "):"정규 회차와 보강 원수업을 기준으로 계산합니다.":`기존 ${current?.units || 0}회 차감을 이번 입력값으로 바꿉니다.`}</p>
       {error && <p className="error" role="alert">{error}</p>}<button className="primary" disabled={busy||saving}>{busy||saving ? '저장 중…' : status==='makeup_reserved'?'보강 예약 저장':status==='makeup'?'보강 완료 저장 · 실제 출석':'출결·차감 저장'}</button>
-    </form></section></div>}
+    </form>
+      {current&&(current.status||'present')==='present'&&current.units===1&&current.day<today&&
+        <AttendancePair key={current.id} row={current} today={today} busy={busy||saving} save={save}
+          close={()=>setSelected(null)} legacy={account?.ledgerVersion!==2} revision={revision}/>}
+    </section></div>}
   </>;
 }
 
@@ -185,3 +189,49 @@ const MonthlyRow = memo(function MonthlyRow({academyCalendar, student:s, account
   return <tr key={s.id}><th><strong>{label}</strong><small>{a ? `잔여 ${a.remaining}회` : '수강 설정 필요'}</small>{a?.upcomingPasses?.map(p=><small key={p.start}>다음 수강권 {p.remaining}회 · {Number(p.start.slice(5,7))}/{Number(p.start.slice(8))}부터</small>)}{a?.ledgerVersion===2&&!!((a.previousMakeups||0)+(a.currentMakeups||0))&&<small>보강 대기 {(a.previousMakeups||0)+(a.currentMakeups||0)}회</small>}{a && <ScheduleSummary schedule={a.schedule} today={today} busy={busy} onClick={()=>openSchedule(s.id)}/>}{a?.schedule?.rules.filter(r=>r.start>dates[0] && r.start<=dates[dates.length-1] && r.start<=today).map(r=><small key={r.start} className="schedule-change-hint">{r.start}부터 · {scheduleLabel(a.schedule,r.start)}</small>)}{a?.billingExempt && <small>수납 불필요</small>}{invoice && !a?.billingExempt && <span className="attendance-badge billing">{invoice.needsReview ? '청구 확인 필요' : invoice.paid > 0 ? '부분 수납' : '결제 필요'}</span>}</th>{dates.map(d => { const closed=academyClosed(d,academyCalendar); const lesson=plannedLesson(a?.schedule,d); const movedTo=a?.schedule?.moves.find(m=>m.from===d)?.to; const r = lookup.get(`${s.id}_${d}`); const original = canonicalLegacyDisplay(legacy.get(`${s.id}_${d}`),a,sequence); const reference = !r && !original ? references.get(`${s.id}_${d}`) : undefined; const referenceLabel = reference && sequence.get(`${s.id}_${d}`); const referenceMakeup = reference?.color === '#FF9900'; const st = r?.status || 'present'; const makeupDay = ['makeup', 'makeup_reserved'].includes(st) && r?.relatedDay ? r.relatedDay : ''; const makeupDate = makeupDay ? `(${Number(makeupDay.slice(5, 7))}/${Number(makeupDay.slice(8, 10))})` : ''; const statusLabel = r?.additionalOnly?'정규 출석 전':`${ATTENDANCE_LABELS[st]}${makeupDate}`; const expected = forecast.get(`${s.id}_${d}`); const originalAppearance = original ? importedAttendanceAppearance(original, a, invoice, confirmedFirst.has(`${s.id}_${d}`)) : undefined; const originalLabel = originalAppearance?.label || ''; const legacyCancelled = original?.status === 'cancelled'; const markedUnpaid = Boolean(!a?.billingExempt && r && isUnpaidAttendance(r,cycleFirstDays,unpaidCycles)); const paymentDue = monthlyPaymentDue({key:`${s.id}_${d}`,row:r,original,account:a,invoice,sequence,confirmedFirst,cycleFirstDays,unpaidCycles,unpaidForecastFirst}); const firstPaymentDue = !r && !original ? !a?.billingExempt && unpaidForecastFirst.has(`${s.id}_${d}`) : !confirmedFirst.has(`${s.id}_${d}`) && paymentDue && (r ? isFirstLesson(sequence.get(`${s.id}_${d}`), st) : original && ['present', 'payment-due', 'late_cancel'].includes(legacyAttendanceAppearance(original).tone) && isFirstLesson(original.value, 'present')); const paidFirst = !a?.billingExempt && (r ? paidFirstLesson(sequence.get(`${s.id}_${d}`), st, paymentDue, confirmedFirst.has(`${s.id}_${d}`)) : original ? originalAppearance?.tone === 'paid-first' : isFirstLesson(expected, 'present') && !paymentDue); return <td key={d} onPointerEnter={()=>{if(lessonDrag.current)setMoveTarget(d);}} onPointerUp={()=>dropLesson(d)} className={`${closed?'academy-closed':''} ${calendarDay(d).className} ${d === today ? 'month-today' : ''}${lesson?' lesson-planned':''}${moveTarget===d?' lesson-drop-target':''}${firstPaymentDue?' has-monthly-payment':''}`}><button disabled={busy || !a || (closed&&!r&&!original)} aria-label={`${label} ${d} ${r ? `${markedUnpaid?'미결제 출석':statusLabel} ${r.units}회 차감${r.additionalMakeups?.filter(m=>m.status!=='cancelled').map(m=>` · 추가 보강${m.status==='makeup_reserved'?' 예약':''}(${Number(m.relatedDay.slice(5,7))}/${Number(m.relatedDay.slice(8))})`).join('')||''}${paymentDue ? firstPaymentDue ? ' · 결제 필요 1회차' : ' · 결제 필요' : paidFirst ? ' · 결제 완료 1회차' : ''}` : original ? `이전 장부 ${original.value} ${originalLabel}${firstPaymentDue ? ' · 결제 필요 1회차' : ''}` : referenceLabel ? `장부 ${d>today?'예정 ':''}${referenceLabel}회차${referenceMakeup?' · 보강':''}` : expected ? `예정 ${expected}회차 · 출석 전${firstPaymentDue ? ' · 결제 필요 1회차' : paidFirst ? ' · 결제 완료 1회차' : ''}` : '미기록'}`} title={r ? `${sequence.get(`${s.id}_${d}`) ? `${sequence.get(`${s.id}_${d}`)}회차 · ` : ''}${statusLabel} · ${r.units}회 차감${paymentDue ? firstPaymentDue ? ' · 결제 필요 1회차' : ' · 결제 필요' : paidFirst ? ' · 결제 완료 1회차' : ''}` : original ? `이전 장부 누적 회차: ${original.value}${originalLabel ? ` · ${originalLabel}` : ''}${firstPaymentDue ? ' · 결제 필요 1회차' : ''}` : referenceLabel ? `장부 ${d>today?'예정 ':''}${referenceLabel}회차${referenceMakeup?' · 보강':''}` : expected ? `예정 ${expected}회차 · 실제 출석 시 확정됩니다${firstPaymentDue ? ' · 결제 필요 1회차' : paidFirst ? ' · 결제 완료 1회차' : ''}` : undefined} onPointerDown={e=>{suppressClick.current=false;if(e.pointerType==='mouse' && e.button===0){drag.current={start:d,end:d};setHighlight(drag.current);}}} onPointerEnter={()=>{if(drag.current){drag.current={...drag.current,end:d};setHighlight(drag.current);}}} onPointerUp={()=>finish(d)} onClick={()=>{if(suppressClick.current){suppressClick.current=false;return;}open(s.id,d);}} className={`${r && st!=='cancelled' ? `attendance-cell ${st}${paymentDue ? ' payment-due' : paidFirst ? ' paid-first' : ''}` : !r && original && !legacyCancelled ? `attendance-cell imported ${originalAppearance?.tone}` : referenceLabel ? `attendance-cell ${referenceMakeup?'makeup':'forecast'}` : expected ? `attendance-cell forecast${paidFirst ? ' paid-first' : ''}` : 'attendance-cell blank'}${firstPaymentDue ? ' payment-first' : ''}${highlight && d>=(highlight.start<highlight.end?highlight.start:highlight.end) && d<=(highlight.start>highlight.end?highlight.start:highlight.end)?' range-selected':''}`}>{r && st!=='cancelled' ? <>{sequence.has(`${s.id}_${d}`) ? <><span>{sequence.get(`${s.id}_${d}`)?.replaceAll('·',', ')}</span>{paidFirst && <small>결제 완료</small>}{(st !== 'present' || markedUnpaid) && <small className={makeupDay ? 'makeup-caption' : undefined}>{markedUnpaid?'미결제':makeupDay ? <>{ATTENDANCE_LABELS[st]}<wbr /><span className="makeup-date">{makeupDate}</span></> : st==='makeup_reserved'?'예약':ATTENDANCE_LABELS[st]}</small>}</> : <>{makeupDay ? <small className="makeup-caption">{ATTENDANCE_LABELS[st]}<wbr /><span className="makeup-date">{makeupDate}</span></small> : ATTENDANCE_LABELS[st]}{(st === 'present' || st === 'makeup') && <small>{r.units > 0 ? `${r.units}회 차감` : '차감 없음'}</small>}</>}</> : !r && original && !legacyCancelled ? <><span>{original.value.replace(/\.0$/, '')}</span>{originalLabel && (!firstPaymentDue || original.status === 'late_cancel') && <small>{originalLabel}</small>}</> : referenceLabel ? <><span>{referenceLabel.replaceAll('·',', ')}</span><small>{referenceMakeup?'장부 보강':d>today?'장부 예정':'장부'}</small></> : expected ? <><span>{expected.replaceAll('·',', ')}</span>{paidFirst && <small>결제 완료</small>}</> : closed?'':'＋'}{r?.additionalMakeups?.filter(m=>m.status!=='cancelled').map(m=><small className={`additional-makeup-caption${m.status==='makeup_reserved'?' reserved':''}`} key={m.id}>{sequence.get(additionalMakeupKey(r,m.id))||''} {m.status==='makeup_reserved'?'보강 예약':'보강'}({Number(m.relatedDay.slice(5,7))}/{Number(m.relatedDay.slice(8))})</small>)}</button>{firstPaymentDue&&<button type="button" className="monthly-payment-trigger" disabled={busy||!a} aria-label={`${label} ${d} 결제 확인 필요 · 수납`} title="이 1회차의 결제 확인·수납" onPointerDown={e=>e.stopPropagation()} onPointerUp={e=>e.stopPropagation()} onClick={()=>openPayment(s.id,d)}>결제 확인 필요</button>}{lesson && <button type="button" className="lesson-marker" disabled={busy||d<today||Boolean(r&&(r.units>0||['present','makeup','makeup_reserved'].includes(st)))} title={`${lesson.moved?`${lesson.origin}에서 이동한 수업`:'정규 수업일'} · 잡아 끌면 이동, 누르면 날짜 선택`} aria-label={`${label} ${d} 수업일 이동`} onPointerDown={e=>{if(e.pointerType==='mouse' && e.button===0){e.stopPropagation();lessonDrag.current=d;setMoveTarget(d);suppressClick.current=false;}}} onClick={()=>{if(suppressClick.current){suppressClick.current=false;return;}move(s.id,d);}} />}{movedTo && movedTo!==d && <small className="lesson-moved" title={`${movedTo}로 수업 이동`}>→{Number(movedTo.slice(5,7))}/{Number(movedTo.slice(8))}</small>}</td>; })}</tr>;
 });
 
+
+type PairReview = {
+  token:string;
+  preview:{before:number;after:number;links:{from:string;to:string;paid:number;amount:number;days:string[]}[]};
+};
+function AttendancePair({row,today,busy,save,close,legacy,revision}:{
+  row:Attendance;today:string;busy:boolean;save:(input:Record<string,unknown>)=>Promise<unknown>;
+  close:()=>void;legacy:boolean;revision:string;
+}) {
+  const [makeupDay,setMakeup]=useState('');
+  const [firstDay,setFirst]=useState('');
+  const [review,setReview]=useState<PairReview|null>(null);
+  const [error,setError]=useState('');
+  const pending=useRef(false);
+  async function submit(){
+    if(pending.current||busy)return;
+    pending.current=true;setError('');
+    try{
+      const result=await save({action:review?'correctAttendancePair':'previewAttendancePair',studentId:row.studentId,
+        day:row.day,makeupDay,firstDay,expectedUpdatedAt:revision,token:review?.token}) as PairReview;
+      if(review)close();
+      else if(result?.token)setReview(result);
+      else throw Error('변경 내역을 확인할 수 없습니다.');
+    }catch(e){setReview(null);setError(e instanceof Error?e.message:'정정하지 못했습니다.');}
+    finally{pending.current=false;}
+  }
+  return <details>
+    <summary>결석·보강 함께 정정</summary>
+    <form onSubmit={e=>{e.preventDefault();void submit();}}>
+      <p>기존 출석을 결석으로 바꾸고 실제 보강일을 연결합니다. 원수업 1회 차감은 유지하고 보강은 0회 차감합니다. 수납 기록은 그대로 둡니다.</p>
+      <label>실제 보강일<input type="date" required min={row.day} max={today} disabled={busy} value={makeupDay} onChange={e=>{setMakeup(e.target.value);setReview(null);}}/></label>
+      {legacy&&<label>수강권 시작일도 정정할 경우 첫 1회차 날짜 (선택)
+        <input type="date" max={row.day} disabled={busy} value={firstDay} onChange={e=>{setFirst(e.target.value);setReview(null);}}/>
+        <small>비워두면 수강권과 잔여 횟수는 유지합니다. 입력하면 이 날짜부터 정규 출석 순서로 기존 청구를 다시 연결합니다.</small>
+      </label>}
+      {review&&<div className="notice">
+        <strong>{row.day} 결석 → {makeupDay} 보강 완료</strong>
+        {review.preview.links.map(i=><p key={i.from}>{i.from===i.to?i.from+' 유지':i.from+' → '+i.to} · {i.paid?'수납 완료':'미납'} {i.amount.toLocaleString('ko-KR')}원<br/>
+          수업일 {i.days.map(d=>d.slice(5).replace('-','/')).join(' · ')}</p>)}
+        <p>잔여 {review.preview.before}회 → {review.preview.after}회</p>
+      </div>}
+      {error&&<p className="error" role="alert">{error}</p>}
+      <button disabled={busy||!makeupDay} className="primary">{review?'결석·보강 정정 확정':'변경 내역 확인'}</button>
+    </form>
+  </details>;
+}

@@ -159,3 +159,84 @@ test('built-in holiday exceptions can be reopened and closed again independently
  assert.deepEqual(reset.overrides,{});
  assert.equal(academyClosed('2026-12-25',reset),true);
 });
+
+function pairedFixture() {
+  const {records:r,service,load}=setup();
+  const studentId='course-a',date=d=>'2025-'+d, day=date('03-10'),makeupDay=date('04-12');
+  const preview={action:'previewAttendancePair',studentId,day,makeupDay,expectedUpdatedAt:'v1',firstDay:date('03-03')};
+  const run=input=>service.correctAttendancePair(input,'owner');
+  r.set('opsAccounts/course-a',{id:studentId,name:'Test',active:true,remaining:3,planUnits:4,planAmount:120000,currentPassId:'c',currentPassStart:date('05-05'),openInvoiceId:'c',updatedAt:'v1'});
+  for(const [id,d,paid] of [['a','04-14',0],['b','03-31',120000],['c','05-05',0]]){
+    r.set('opsInvoices/'+id,{id,studentId,lessonDate:date(d),cycleStart:date(d),paid,amount:120000,status:paid?'paid':'open',units:4,passId:id,allocationState:'allocated',allocatedUnits:4,creditUnits:0});
+  }
+  r.set('opsPayments/received',{studentId,invoiceId:'b',amount:120000,method:'지역화폐',paymentDate:date('04-07')});
+  for(const d of ['03-03','03-10','03-17','03-24','03-31','04-07','04-14','04-21','04-28','05-05']){
+    const id=studentId+'_'+date(d);
+    r.set('opsAttendance/'+id,{studentId,id,day:date(d),status:'present',units:1,arrivalAt:'old',note:'original',updatedAt:'v1'});
+  }
+  return {r,run,load,service,preview,confirm:token=>({...preview,action:'correctAttendancePair',token})};
+}
+test('paired correction keeps one charge across months, aligns existing passes and records an old receipt only once',async()=>{
+  const {r,run,load,service,preview,confirm}=pairedFixture(),before=structuredClone(r);
+  const result=await run(preview);
+  assert.deepEqual(r,before);
+  assert.deepEqual(result.preview.links.map(x=>x.to),['2025-03-03','2025-03-31','2025-04-28']);
+  await run(confirm(result.token));
+  const account=r.get('opsAccounts/course-a'),rows=[...r].filter(([p])=>p.startsWith('opsAttendance/')).map(([,r])=>r);
+  assert.equal(account.remaining,2);
+  assert.equal(account.currentPassStart,'2025-04-28');
+  assert.equal(rows.reduce((n,r)=>n+r.units,0),10);
+  const src=rows.find(r=>r.day===preview.day),dest=rows.find(r=>r.day===preview.makeupDay);
+  assert.deepEqual([src.status,src.units,src.arrivalAt,src.note,dest.status,dest.relatedDay,dest.units,dest.passId],['absent',1,undefined,'original','makeup',src.day,0,'a']);
+  const seq=load('attendance-sequence').attendanceSequence([account],rows,[]);
+  assert.equal(seq.labels.get(dest.id),'2');
+  assert.equal(seq.labels.get('course-a_2025-05-05'),'2');
+  for(const key of ['opsPayments/received','opsInvoices/b'])assert.deepEqual(r.get(key),before.get(key));
+  assert.equal([...r.keys()].filter(p=>p.startsWith('opsInvoices/')).length,3);
+  await assert.rejects(run(confirm(result.token)));
+  const payment={invoiceId:'a',requestId:'one',expectedInvoiceUpdatedAt:r.get('opsInvoices/a').updatedAt,method:'카드',paymentDate:'2025-03-06',amount:120000};
+  await service.payment(payment,'owner');await service.payment(payment,'owner');
+  assert.equal(r.get('opsAccounts/course-a').remaining,2);
+  assert.equal(r.get('opsInvoices/c').paid,0);
+  assert.equal([...r.keys()].filter(p=>p.startsWith('opsPayments/')).length,2);
+  assert.ok(![...r.keys()].some(p=>p.startsWith('opsNotices/')));
+});
+test('paired correction without optional alignment preserves balance and contracts',async()=>{
+  const {r,run,preview,confirm}=pairedFixture(),before=structuredClone(r);
+  preview.firstDay='';
+  const {token}=await run(preview);
+  await run(confirm(token));
+  for(const [p,v] of before)if(!p.startsWith('opsAttendance/'))assert.deepEqual(r.get(p),v);
+});
+test('paired correction rejects changed receipts, occupied days, stale reviews, reservations and closures atomically',async()=>{
+  const {r,run,preview,confirm}=pairedFixture(),{token}=await run(preview);
+  const reject=async (p,v)=>{
+    const old=r.get(p);r.set(p,v);const before=structuredClone(r);
+    await assert.rejects(run(confirm(token)));assert.deepEqual(r,before);
+    if(old)r.set(p,old);else r.delete(p);
+  };
+  await reject('opsPayments/new',{studentId:preview.studentId,invoiceId:'a',amount:100});
+  await reject('opsAccounts/course-a',{...r.get('opsAccounts/course-a'),remaining:4});
+  await reject('opsAttendance/occupied',{studentId:preview.studentId,day:preview.makeupDay,status:'present',units:1});
+  await reject('opsAttendance/booking',{studentId:preview.studentId,day:'2025-04-16',additionalMakeups:[{status:'makeup_reserved',relatedDay:preview.day}]});
+  await reject('opsAcademyCalendar/days',{overrides:{[preview.makeupDay]:true}});
+  await assert.rejects(run({...preview,makeupDay:'2099-01-01'}));
+});
+test('paired correction keeps the canonical balance and links a completed makeup to its original slot',async()=>{
+  const {r,run,preview,confirm}=pairedFixture();
+  preview.firstDay='';
+  const start='2025-03-03';
+  for(const [key,row] of r)if(key.startsWith('opsAttendance/')&&row.day>preview.day)r.delete(key);
+  for(const id of ['b','c'])r.delete('opsInvoices/'+id);
+  r.delete('opsPayments/received');
+  Object.assign(r.get('opsInvoices/a'),{cycleStart:start,lessonDate:start});
+  Object.assign(r.get('opsAccounts/course-a'),{ledgerVersion:2,currentPassId:'a',currentPassStart:start,remaining:2,openInvoiceId:'a'});
+  const key='opsCourseLedgers/course-a';
+  r.set(key,{version:2,seed:{version:2,from:start,history:[],passes:[{id:'a',invoiceId:'a',start,amount:120000,units:4}],archived:[],adjustments:[]}});
+  const {token}=await run(preview);
+  await run(confirm(token));
+  const projection=r.get(key).projection;
+  assert.equal(projection.currentRemaining,2);
+  assert.equal(projection.labels['course-a_'+preview.makeupDay],'2');
+  assert.equal(projection.currentMakeups,0);
+});

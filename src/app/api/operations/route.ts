@@ -120,6 +120,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     sameOrigin(request); const actor = await manager(request); const input = await request.json();
+    if(input.action==='previewAttendancePair')return Response.json(await service.correctAttendancePair(input,actor));
     const apply=async()=>{
     switch (input.action) {
       case 'setAcademyClosure': return Response.json({ok:true, ...await service.setAcademyClosure(input,actor)});
@@ -153,6 +154,7 @@ export async function POST(request: Request) {
       case 'correctRemaining': return Response.json({ok:true,changes:await service.correctRemaining(input,actor)});
       case 'manageCourse': await service.manageCourse(input,actor); return Response.json({ok:true});
       case 'configure': return Response.json({ok:true,changes:await service.configure(input, actor)});
+      case 'correctAttendancePair': return Response.json({ok:true,...await service.correctAttendancePair(input,actor)});
       case 'recordAttendanceRange': return Response.json({ok:true,changes:await service.recordAttendanceRange(input,actor)});
       case 'saveAdditionalMakeups': await service.saveAdditionalMakeups(input,actor); return Response.json({ok:true});
       case 'recordAttendance': {

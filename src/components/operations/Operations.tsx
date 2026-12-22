@@ -124,6 +124,7 @@ export function Operations({ demo = false }: { demo?: boolean }) {
       if (demo) { const next = demoAction(dataRef.current!, input); setData(next.data); dataRef.current = next.data; result = next.result; }
       else {
         result = await api(input);
+        if (input.action === 'previewAttendancePair') return result;
         if (result.changes && dataRef.current) {
           const next = applySnapshotChanges(dataRef.current, result.changes as SnapshotChanges);
           dataRef.current = next; setData(next);
