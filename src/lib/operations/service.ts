@@ -1,3 +1,4 @@
+import {firstMakeupLinks,advanceFirstMakeupPass} from './first-makeup-pass';
 import {projectLessonLedger} from './lesson-ledger';
 import {realignPasses} from './attendance-pair';
 import {correctCurrentPassBoundary,currentPassInvoiceForDay} from './pass-boundary';
@@ -330,7 +331,8 @@ async function registerArrival(studentId: string, digits: string, actor: string,
     const cycle=nextRecordedCycle(account,passRecords,{id:attendanceId,studentId:id,day,units,status:reservation?'makeup':'present'} as Attendance);
     const activation=nextPassDue(account,day,reservation?'makeup':'present')?await tx.get(db.doc(`opsInvoices/${account.nextPass!.invoiceId}`)):null;
     if(activation){const renewalReservation=account.nextPass!;account=activateNextPass(account,activation.data() as Invoice,day,now());tx.update(activation.ref,{...passInvoice(activation.data() as Invoice,true,now()),renewalReservation,reservedPass:false,cycleStart:day,lessonDate:day,updatedAt:now()});audit(tx,db,actor,'activate-next-pass',id,{invoiceId:activation.id,day,units:account.planUnits});}
-    const pass=activation?{account,passId:account.currentPassId}:lessonPass(account,passRows,day,reservation?0:units,attended.data() as Attendance|undefined,now(),invoiceId,cycle,passRecords);
+    const advance=reservation?advanceFirstMakeupPass(account,passRows,passRecords,{...reservation,status:'makeup',units},now(),invoiceId):null;
+    const pass=advance||(activation?{account,passId:account.currentPassId}:lessonPass(account,passRows,day,reservation?0:units,attended.data() as Attendance|undefined,now(),invoiceId,cycle,passRecords));
     account=pass.account;
     if(pass.invoice){if(pass.created)tx.create(db.doc(`opsInvoices/${pass.invoice.id}`),pass.invoice);else tx.update(db.doc(`opsInvoices/${pass.invoice.id}`),{...pass.invoice});audit(tx,db,actor,'allocate-pass',id,{passId:pass.passId,day,units:pass.invoice.units,remaining:account.remaining});}
     const remaining = adjustBalance(account.remaining, 0, units);
@@ -745,7 +747,8 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     if(old&&(old.status!==values.status||old.units!==values.units)&&passRecords.some(r=>r.additionalMakeups?.some(m=>m.status==='makeup'&&m.relatedDay===values.day)))throw Error('이 수업에 연결된 추가 보강이 있습니다. 추가 보강을 먼저 취소한 뒤 원수업을 수정해주세요.');
     const edited:Attendance={...old,...values,id,studentId,name:account.name,source:old?.source||'manual',at:old?.at||stamp,updatedAt:stamp};
     delete edited.range; delete edited.additionalOnly;
-    const reconciliation=reconcileAttendance(account,passRows,passRecords,edited,stamp,invoiceId);
+    const advance=advanceFirstMakeupPass(account,passRows,passRecords,edited,stamp,invoiceId);
+    const reconciliation=advance?null:reconcileAttendance(account,passRows,passRecords,edited,stamp,invoiceId);
     if(reconciliation){
       for(const row of reconciliation.attendance)tx.set(db.doc(`opsAttendance/${row.id}`),row);
       for(const invoice of reconciliation.invoices){
@@ -760,7 +763,7 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     const cycle=nextRecordedCycle(account,passRecords,{...values,id,studentId} as Attendance);
     const activation=nextPassDue(account,values.day,values.status,old?.status || (old?'present':undefined))?await tx.get(db.doc(`opsInvoices/${account.nextPass!.invoiceId}`)):null;
     if(activation){const renewalReservation=account.nextPass!;account=activateNextPass(account,activation.data() as Invoice,values.day,stamp);tx.update(activation.ref,{...passInvoice(activation.data() as Invoice,true,stamp),renewalReservation,reservedPass:false,cycleStart:values.day,lessonDate:values.day,updatedAt:stamp});audit(tx,db,actor,'activate-next-pass',studentId,{invoiceId:activation.id,day:values.day,units:account.planUnits});}
-    const pass=activation?{account,passId:account.currentPassId}:lessonPass({...account,lastPassLessonDay:account.lastPassLessonDay||latest},passRows,values.day,values.relatedDay?0:values.units,old,stamp,invoiceId,cycle,passRecords);
+    const pass=advance||(activation?{account,passId:account.currentPassId}:lessonPass({...account,lastPassLessonDay:account.lastPassLessonDay||latest},passRows,values.day,values.relatedDay?0:values.units,old,stamp,invoiceId,cycle,passRecords));
     account=pass.account;
     if(pass.invoice){if(pass.created)tx.create(db.doc(`opsInvoices/${pass.invoice.id}`),pass.invoice);else tx.update(db.doc(`opsInvoices/${pass.invoice.id}`),{...pass.invoice});audit(tx,db,actor,'allocate-pass',studentId,{passId:pass.passId,day:values.day,units:pass.invoice.units,remaining:account.remaining});}
     const remaining = adjustBalance(account.remaining, old?.units || 0, values.units);
@@ -1235,7 +1238,9 @@ export async function monthlyPayment(input:Record<string,unknown>,actor:string){
   if(receipt.exists){const previous=receipt.data()!;if(previous.cancelledAt)throw Error('취소된 수납 요청입니다. 창을 닫고 새로 수납해주세요.');if(previous.invoiceId!==invoiceId||previous.studentId!==studentId||previous.amount!==input.amount||previous.method!==method||previous.paymentDate!==paymentDate||previous.lessonDate!==day)throw Error('중복 요청 내용이 다릅니다.');return;}
   const account=accountSnap.data() as Account|undefined,old=invoiceSnap.data() as Invoice|undefined;
   const lesson=(await tx.get(db.doc(`opsAttendance/${studentId}_${day}`))).data();
-  if(lesson?.passId&&lesson.passId!==(old?.passId||invoiceId))throw Error('이 출석에 연결된 기존 수강권을 선택해주세요.');
+  const makeupHistory=lesson?.passId&&lesson.passId!==(old?.passId||invoiceId)?(await tx.get(db.collection('opsAttendance').where('studentId','==',studentId))).docs.map(d=>({...d.data(),id:d.id}) as Attendance):[];
+  const resolved=firstMakeupLinks(all.docs.map(d=>({...d.data(),id:d.id}) as Invoice),makeupHistory).find(link=>link.row.day===day);
+  if(lesson?.passId&&lesson.passId!==(old?.passId||invoiceId)&&resolved?.passId!==(old?.passId||invoiceId))throw Error('이 출석에 연결된 기존 수강권을 선택해주세요.');
   if(!account)throw Error('수강 정보를 찾을 수 없습니다.');
   if(old&&old.studentId!==studentId)throw Error('다른 과목의 청구입니다.');
   if(selectedId&&!old)throw Error('청구를 찾을 수 없습니다.');

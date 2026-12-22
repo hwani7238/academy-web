@@ -1,3 +1,4 @@
+import {firstMakeupLinks} from './first-makeup-pass';
 import {database as rawDatabase,hash} from './auth';
 import {requireUnusedInvoice} from './invoice-contract';
 import {readCourseLedgerEvidence} from './course-ledger-service';
@@ -25,7 +26,33 @@ export function ledgerDatabase():Firestore{
    for(const id of ids){
     const persisted=(await real.get(db.doc(`opsCourseLedgers/${id}`))).data();
     const stored=writes.find(w=>w.ref.path===`opsCourseLedgers/${id}`&&w.data?.version===2)?.data||persisted;
-    if(stored?.version!==2||!stored.seed)continue;
+    if(stored?.version!==2||!stored.seed){
+     // Legacy accounts have no canonical projection to refresh stale pass IDs.
+     // Overlay this transaction so activating a renewal also fixes its source
+     // absence and already-completed advance makeup in the same commit.
+     const overlayLegacy=async<T extends {id:string}>(collection:string)=>{
+      const snapshot=await real.get(db.collection(collection).where('studentId','==',id));
+      const map=new Map(snapshot.docs.map(d=>[d.id,{...d.data(),id:d.id} as T]));
+      for(const w of writes.filter(w=>w.ref.path.startsWith(collection+'/'))){
+       if(w.kind==='delete')map.delete(w.ref.id);
+       else map.set(w.ref.id,{...map.get(w.ref.id),...w.data,id:w.ref.id} as T);
+      }
+      return [...map.values()].filter(r=>(r as T&{studentId:string}).studentId===id);
+     };
+     const attendance=await overlayLegacy<Attendance>('opsAttendance'),invoices=await overlayLegacy<Invoice>('opsInvoices');
+     const stamp=new Date().toISOString(),changes=firstMakeupLinks(invoices,attendance).filter(({row,passId})=>row.passId!==passId);
+     for(const {row,passId} of changes)writes.push({kind:'update',ref:db.doc('opsAttendance/'+row.id),data:{passId,passAllocations:[],updatedAt:stamp}});
+     if(changes.length){
+      writes.push({kind:'create',ref:db.collection('opsAudit').doc(),data:{studentId:id,action:'sync-first-makeup-pass',at:stamp,detail:{changes:changes.map(({row,passId})=>({attendanceId:row.id,before:row.passId||'',after:passId})),creditedUnits:0}}});
+      if(result&&typeof result==='object'&&Array.isArray((result as {attendance?:Attendance[]}).attendance)){
+       const response=result as unknown as {attendance:Attendance[]};
+       const merged=new Map(response.attendance.map(r=>[r.id,r]));
+       for(const {row,passId} of changes)merged.set(row.id,{...row,passId,passAllocations:[],updatedAt:stamp});
+       response.attendance=[...merged.values()];
+      }
+     }
+     continue;
+    }
     const e=await readCourseLedgerEvidence(id,real,writes.find(w=>w.ref.path===`opsAccounts/${id}`&&w.kind==='create')?.data as Account|undefined),seed=structuredClone(stored.seed) as LessonLedgerSeed;
     const overlay=<T extends {id:string}>(collection:string,original:T[])=>{
      const map=new Map(original.map(row=>[row.id,{...row}]));
@@ -75,7 +102,7 @@ export function ledgerDatabase():Firestore{
     }
     if(projection.issues.length)throw Error(projection.issues.slice(0,3).join(' / '));
     const beforeProjection=projectLessonLedger(e.account,seed,e.attendance,e.invoices,today);
-    const activePasses=projection.passes.filter(p=>p.actual&&p.start<=today);
+    const activePasses=projection.passes.filter(p=>p.actual&&(p.start<=today||p.slots.some(slot=>slot.charged>0&&slot.makeupDays.some(day=>day<=today))));
     for(const p of activePasses){
      let invoice=invoices.find(i=>i.id===p.invoiceId);
      if(!invoice){
