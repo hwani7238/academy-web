@@ -1,3 +1,4 @@
+import {firstMakeupLinks} from './first-makeup-pass';
 import {attendanceSequence} from './attendance-sequence';
 import {invoiceCycleStart} from './billing-display';
 import {passUnitsOn} from './pass-history';
@@ -6,7 +7,8 @@ export function monthlyPaymentOptions(data:Snapshot,studentId:string,day:string)
  const sequence=attendanceSequence(data.accounts,data.attendance,data.legacyAttendance||[],data.sequenceContext);
  const rows=[...data.invoices,...(data.settledInvoices||[])].filter(i=>i.studentId===studentId&&i.status!=='cancelled');
  const passId=data.attendance.find(r=>r.studentId===studentId&&r.day===day)?.passId;
- const match=rows.filter(i=>(passId&&i.passId===passId)||invoiceCycleStart(i,sequence.cycleFirstDays,sequence.firstLessonTimes)===day);
+ const makeupPass=firstMakeupLinks(rows,data.attendance).find(link=>link.row.day===day&&link.row.studentId===studentId)?.passId;
+ const match=rows.filter(i=>((makeupPass||passId)&&i.passId===(makeupPass||passId))||invoiceCycleStart(i,sequence.cycleFirstDays,sequence.firstLessonTimes)===day);
  // A forecast is not a saved link: keep undated invoices available for explicit selection.
  const unresolved=rows.filter(i=>!match.includes(i)&&!i.reservedPass&&!i.lessonDate&&!i.cycleStart);
  return {match,unresolved};

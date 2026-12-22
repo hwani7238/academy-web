@@ -4072,3 +4072,79 @@ test('December forecasts preserve a November pause instead of inventing an atten
   assert.equal(forecast([account],[],[],imported,dates,'2026-11-30').forecast.get('weekly_2026-12-07'),'3');
  }
 });
+
+
+async function firstAdvanceFixture({activated=false}={}){
+ const s=setup();await s.seed('advance',activated?6:0);
+ const a=s.records.get('opsAccounts/advance');Object.assign(a,{currentPassId:activated?'renewal':'previous',currentPassStart:activated?'2026-12-17':'2026-12-01',lastPassLessonDay:activated?'2026-12-18':'2026-12-12',openInvoiceId:'renewal'});
+ for(const [id,start,paid] of [['previous','2026-12-01',160000],['renewal',activated?'2026-12-17':'',0]])s.records.set('opsInvoices/'+id,{id,studentId:a.id,name:a.name,units:8,amount:160000,paid,status:paid?'paid':'open',passId:id,lessonDate:start,allocationState:id==='previous'||activated?'allocated':'pending',allocatedUnits:id==='previous'||activated?8:0,creditUnits:0,createdAt:'2026-12-01T00:00:00Z',updatedAt:'v1'});
+ for(const day of ['01','02','03','04','05','10','11','12'])s.records.set('opsAttendance/advance_2026-12-'+day,{id:'advance_2026-12-'+day,studentId:a.id,day:'2026-12-'+day,status:'present',units:1,passId:'previous',updatedAt:'v1'});
+ s.records.set('opsAttendance/advance_2026-12-17',{id:'advance_2026-12-17',studentId:a.id,day:'2026-12-17',status:'absent',units:0,passId:'previous',updatedAt:'v1'});
+ if(activated){s.records.set('opsAttendance/advance_2026-12-16',{id:'advance_2026-12-16',studentId:a.id,day:'2026-12-16',status:'makeup',units:1,relatedDay:'2026-12-17',passId:'previous',updatedAt:'v1'});s.records.set('opsAttendance/advance_2026-12-18',{id:'advance_2026-12-18',studentId:a.id,day:'2026-12-18',status:'present',units:1,passId:'renewal',updatedAt:'v1'});}
+ return s;
+}
+function firstAdvancePayment(s,requestId='advance-receipt',amount=160000){const a=s.records.get('opsAccounts/advance'),i=s.records.get('opsInvoices/renewal');return {studentId:a.id,invoiceId:i.id,lessonDate:'2026-12-17',requestId,amount,method:'지역화폐',paymentDate:'2026-12-16',expectedUpdatedAt:a.updatedAt,expectedInvoiceUpdatedAt:i.updatedAt};}
+test('first advance makeup activates renewal at original absence date and collects without adding credits twice',async()=>{
+ const s=await firstAdvanceFixture();
+ await s.service.recordAttendance({studentId:'advance',day:'2026-12-16',status:'makeup',units:1,relatedDay:'2026-12-17'},'owner');
+ const a=s.records.get('opsAccounts/advance');assert.equal(a.remaining,7);assert.equal(a.currentPassStart,'2026-12-17');
+ for(const day of ['16','17'])assert.equal(s.records.get('opsAttendance/advance_2026-12-'+day).passId,'renewal');
+ const payment=firstAdvancePayment(s);await s.service.monthlyPayment(payment,'owner');await s.service.monthlyPayment(payment,'owner');
+ assert.equal(s.records.get('opsAccounts/advance').remaining,7);assert.equal(s.records.get('opsInvoices/renewal').paid,160000);assert.equal(s.records.get('opsPayments/advance-receipt').paymentDate,'2026-12-16');
+ assert.equal([...s.records.keys()].filter(k=>k.startsWith('opsPayments/')).length,1);
+ await s.service.recordAttendance({studentId:'advance',day:'2026-12-18',status:'present',units:1},'owner');
+ assert.equal(s.records.get('opsAccounts/advance').remaining,6);assert.equal(s.records.get('opsAttendance/advance_2026-12-18').passId,'renewal');
+});
+test('first advance makeup payment repairs legacy source and makeup links atomically and preserves partial payments',async()=>{
+ const s=await firstAdvanceFixture({activated:true}),before=s.records.get('opsAccounts/advance').remaining;
+ const options=s.load('monthly-payment').monthlyPaymentOptions({accounts:[s.records.get('opsAccounts/advance')],attendance:[...s.records].filter(([k])=>k.startsWith('opsAttendance/')).map(([,v])=>v),invoices:[...s.records].filter(([k])=>k.startsWith('opsInvoices/')).map(([,v])=>v)},'advance','2026-12-17');
+ assert.deepEqual(options.match.map(i=>i.id),['renewal']);
+ await s.service.monthlyPayment(firstAdvancePayment(s,'part1',60000),'owner');
+ for(const day of ['16','17'])assert.equal(s.records.get('opsAttendance/advance_2026-12-'+day).passId,'renewal');
+ await s.service.monthlyPayment(firstAdvancePayment(s,'part2',100000),'owner');
+ assert.equal(s.records.get('opsAccounts/advance').remaining,before);assert.equal(s.records.get('opsInvoices/renewal').paid,160000);
+ assert.equal([...s.records.values()].filter(r=>r.action==='sync-first-makeup-pass').length,1);
+});
+test('first advance makeup never overrides ordinary attendance, duplicate contracts or a different source',async()=>{
+ for(const kind of ['ordinary','duplicate','different-source','stale']){
+  const s=await firstAdvanceFixture({activated:true}),input=firstAdvancePayment(s);
+  if(kind==='ordinary')Object.assign(s.records.get('opsAttendance/advance_2026-12-17'),{status:'present',units:1});
+  if(kind==='duplicate')s.records.set('opsInvoices/duplicate',{...s.records.get('opsInvoices/renewal'),id:'duplicate',passId:'duplicate'});
+  if(kind==='different-source')s.records.get('opsAttendance/advance_2026-12-16').relatedDay='2026-12-10';
+  if(kind==='stale')input.expectedUpdatedAt='stale';
+  const before=structuredClone(s.records);await assert.rejects(s.service.monthlyPayment(input,'owner'));assert.deepEqual(s.records,before);
+ }
+});
+test('first advance makeup check-in completes a reservation and preserves its original first date',async()=>{
+ const s=await firstAdvanceFixture(),today=s.load('model').seoulDay();
+ // Keep the kiosk test date-independent: original lesson is tomorrow, all previous lessons precede today.
+ const tomorrow=s.load('model').seoulDay(new Date(Date.now()+86400000));
+ const source=s.records.get('opsAttendance/advance_2026-12-17');s.records.delete('opsAttendance/advance_2026-12-17');Object.assign(source,{id:'advance_'+tomorrow,day:tomorrow});s.records.set('opsAttendance/'+source.id,source);
+ s.records.set('opsAttendance/advance_'+today,{id:'advance_'+today,studentId:'advance',day:today,status:'makeup_reserved',units:0,relatedDay:tomorrow,passId:'previous'});
+ await s.service.checkIn('advance','1234','device');
+ assert.equal(s.records.get('opsAccounts/advance').remaining,7);assert.equal(s.records.get('opsInvoices/renewal').lessonDate,tomorrow);assert.equal(s.records.get('opsAttendance/advance_'+today).passId,'renewal');assert.equal(s.records.get('opsAttendance/'+source.id).passId,'renewal');
+ await s.service.checkIn('advance','1234','device');assert.equal(s.records.get('opsAccounts/advance').remaining,7);
+});
+
+test('canonical first advance makeup creates a payable renewal before the original first date',async()=>{
+ const s=await canonicalServiceFixture();
+ await s.service.recordAttendance({studentId:'v2',day:'2026-10-04',status:'present',units:1},'owner');
+ const today=s.load('model').seoulDay(),tomorrow=s.load('model').seoulDay(new Date(Date.now()+86400000));
+ await s.service.recordAttendance({studentId:'v2',day:tomorrow,status:'absent',units:0},'owner');
+ await s.service.recordAttendance({studentId:'v2',day:today,status:'makeup',units:1,relatedDay:tomorrow},'owner');
+ const source=s.records.get('opsAttendance/v2_'+tomorrow),makeup=s.records.get('opsAttendance/v2_'+today);
+ const invoice=[...s.records].filter(([k])=>k.startsWith('opsInvoices/')).map(([,v])=>v).find(i=>i.lessonDate===tomorrow);
+ assert.ok(invoice);assert.equal(invoice.passId,source.passId);assert.equal(makeup.passId,source.passId);assert.equal(invoice.paid,0);
+ const before=s.records.get('opsAccounts/v2').remaining;
+ await s.service.monthlyPayment({studentId:'v2',invoiceId:invoice.id,lessonDate:tomorrow,paymentDate:today,method:'지역화폐',amount:180000,requestId:'advance-v2',expectedUpdatedAt:s.records.get('opsAccounts/v2').updatedAt,expectedInvoiceUpdatedAt:invoice.updatedAt},'owner');
+ assert.equal(s.records.get('opsInvoices/'+invoice.id).paid,180000);assert.equal(s.records.get('opsAccounts/v2').remaining,before);
+ assert.equal(s.records.get('opsCourseLedgers/v2').projection.passes.find(p=>p.id===source.passId).remaining,3);
+});
+
+test('first advance makeup starts a reserved changed-size pass once at its original date',async()=>{
+ const s=await firstAdvanceFixture(),a=s.records.get('opsAccounts/advance'),i=s.records.get('opsInvoices/renewal');
+ a.nextPass={invoiceId:i.id,units:4,amount:100000,mode:'date',start:'2026-12-17',reservedOn:'2026-12-12',note:''};Object.assign(i,{units:4,amount:100000,reservedPass:true,lessonDate:'2026-12-17'});
+ await s.service.recordAttendance({studentId:'advance',day:'2026-12-16',status:'makeup',units:1,relatedDay:'2026-12-17'},'owner');
+ const result=s.records.get('opsAccounts/advance');assert.equal(result.remaining,3);assert.equal(result.planUnits,4);assert.equal(result.nextPass,null);assert.equal(result.currentPassStart,'2026-12-17');
+ await s.service.monthlyPayment(firstAdvancePayment(s,'reserved-receipt',100000),'owner');assert.equal(s.records.get('opsAccounts/advance').remaining,3);
+});
