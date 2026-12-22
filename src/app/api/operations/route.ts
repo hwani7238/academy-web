@@ -143,7 +143,7 @@ export async function POST(request: Request) {
       case 'prepareUpcomingInvoice': return Response.json({ok:true,invoice:await service.prepareUpcomingInvoice(input,actor)});
       case 'saveNextPass': await service.saveNextPass(input,actor); return Response.json({ok:true});
       case 'savePassHistory': await service.savePassHistory(input,actor); return Response.json({ok:true});
-      case 'saveSchedule': case 'moveLesson': case 'placeTimetableLesson': case 'placeRegularTimetableLesson': return Response.json({ok:true,changes:await service.saveSchedule(input,actor)});
+      case 'saveSingleLesson': case 'saveSchedule': case 'moveLesson': case 'placeTimetableLesson': case 'placeRegularTimetableLesson': return Response.json({ok:true,changes:await service.saveSchedule(input,actor)});
       case 'saveStudentInfo': await service.saveStudentInfo(input,actor); return Response.json({ok:true});
       case 'updateStudentPhone': return Response.json({ok:true,changes:await service.updateStudentPhone(input,actor)});
       case 'renameStudent': await service.renameStudent(input,actor); return Response.json({ok:true});
