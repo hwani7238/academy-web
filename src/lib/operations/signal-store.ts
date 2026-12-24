@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Firestore, Transaction, WriteBatch, DocumentReference } from 'firebase-admin/firestore';
 
 type Topic = 'operations' | 'integrity';
-const collections = new Set(['students', 'opsAccounts', 'opsAttendance', 'opsInvoices', 'opsPayments', 'opsNotices', 'opsImports', 'opsLessonReferences', 'opsLegacyCorrections', 'opsCourseLedgers', 'opsLedgerSources', 'opsAcademyCalendar']);
+const collections = new Set(['students', 'opsAccounts', 'opsAttendance', 'opsInvoices', 'opsPayments', 'opsNotices', 'opsImports', 'opsLessonReferences', 'opsLegacyCorrections', 'opsCourseLedgers', 'opsLedgerSources', 'opsAcademyCalendar', 'opsTrialLessons']);
 const stores = new WeakMap<Firestore, Firestore>();
 
 function topicFor(ref: DocumentReference, kind: string, data?: unknown): Topic | undefined {

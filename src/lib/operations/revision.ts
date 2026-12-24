@@ -10,6 +10,7 @@ export async function operationsRevision(db: FirebaseFirestore.Firestore, calend
     db.collection('opsLessonReferences').orderBy('updatedAt', 'desc').limit(1).select('updatedAt').get(),
     db.collection('opsAttendance').orderBy('updatedAt', 'desc').limit(1).select('updatedAt').get(),
     db.collection('opsAccounts').orderBy('schedule.updatedAt', 'desc').limit(1).select('schedule.updatedAt').get(),
+    db.collection('opsTrialLessons').orderBy('updatedAt', 'desc').limit(1).select('updatedAt').get(),
     db.collection('opsLegacyCorrections').orderBy('updatedAt', 'desc').limit(1).select('updatedAt').get(),
   ]);
   return hash(JSON.stringify([seoulDay(),calendarStamp,...snapshots.map(snap => snap.docs.map(d => [d.id, d.data(), d.updateTime]))]));

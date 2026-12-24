@@ -41,7 +41,9 @@ export async function GET(request: Request) {
     }
     const month = day.slice(0, 7); const end = new Date(`${month}-01T00:00:00Z`); end.setUTCMonth(end.getUTCMonth() + 1);
     const forecastEnd=billingHorizon()>end.toISOString().slice(0,10)?billingHorizon():end.toISOString().slice(0,10);
-    const [students, accounts, attendance, invoices, payments, notices, devices, imports, priorAttendance, cycleInvoices, lessonReferences, legacyCorrections, canonicalLedgers] = await Promise.all([
+    const recent=seoulDay(new Date(Date.now()-30*86400000));
+    const trialFrom=month+'-01'<recent?month+'-01':recent;
+    const [students, accounts, attendance, invoices, payments, notices, devices, imports, priorAttendance, cycleInvoices, lessonReferences, legacyCorrections, trialLessons, canonicalLedgers] = await Promise.all([
       timing.measure('students', () => db.collection('students').select('name', 'phone', 'instruments', 'instrument', 'lifecycle', 'courseLifecycles', 'operationsCourseGroups', 'courseUpdatedAt', 'phoneUpdatedAt').get()),
       timing.measure('accounts', () => db.collection('opsAccounts').get()),
       timing.measure('attendance', () => db.collection('opsAttendance').where('day', '>=', `${month}-01`).get()),
@@ -54,6 +56,7 @@ export async function GET(request: Request) {
       timing.measure('cycles', () => db.collection('opsInvoices').where('creditUnits', '==', 0).select('studentId', 'cycleStart', 'status').get()),
       timing.measure('lessonReferences', () => db.collection('opsLessonReferences').get()),
       timing.measure('legacyCorrections', () => db.collection('opsLegacyCorrections').get()),
+      timing.measure('trialLessons',()=>db.collection('opsTrialLessons').where('day','>=',trialFrom).get()),
       timing.measure('canonicalLedgers',()=>db.collection('opsCourseLedgers').where('version','==',2).get()),
     ]);
     const studentById = new Map(students.docs.map(d => [d.id, d]));
@@ -106,7 +109,7 @@ export async function GET(request: Request) {
     const sequenceContext = { forecastHistory:history, canonical, references:references.filter(r=>r.day>=beforeMonth && r.day<forecastEnd), referenceRevision, positions: priorSequence.positions, missedLessons: priorSequence.missedLessons, cycleFirstDays: priorSequence.cycleFirstDays, firstLessonTimes: priorSequence.firstLessonTimes, cycleStarts:cycleStarts.filter(r=>r.day>=beforeMonth && r.day<end.toISOString().slice(0,10)) };
     const makeupBookings = [...priorAttendance.docs, ...attendance.docs].flatMap(d => {const r=d.data() as Attendance;return [...(['makeup','makeup_reserved'].includes(r.status||'')&&r.relatedDay?[{studentId:r.studentId,day:r.day,relatedDay:r.relatedDay}]:[]),...(r.additionalMakeups||[]).filter(m=>m.status!=='cancelled').map(m=>({studentId:r.studentId,day:r.day,relatedDay:m.relatedDay,additionalId:m.id}))];});
     const unpaidCycleKeys = [...new Set(priorAttendance.docs.map(d=>d.data()).filter(r=>r.status==='present' && r.unpaidCycleStart).map(r=>`${r.studentId}_${r.unpaidCycleStart}`))];
-    return Response.json({ academyCalendar:calendar.data() as AcademyCalendar | undefined, makeupBookings, cancelledInvoiceKeys:invoiceRows.filter(i=>i.status==='cancelled'&&(i.lessonDate||i.cycleStart)).map(i=>`${i.studentId}_${i.lessonDate||i.cycleStart}`), unpaidCycleKeys, ...(revision ? { revision } : {}), day, sequenceContext, legacyAttendance: allLegacy.filter(r=>r.day.startsWith(`${month}-`)), configured: noticeConfigured(), students: students.docs.flatMap<Snapshot['students'][number]>(d => {
+    return Response.json({ trialLessons:rows(trialLessons), academyCalendar:calendar.data() as AcademyCalendar | undefined, makeupBookings, cancelledInvoiceKeys:invoiceRows.filter(i=>i.status==='cancelled'&&(i.lessonDate||i.cycleStart)).map(i=>`${i.studentId}_${i.lessonDate||i.cycleStart}`), unpaidCycleKeys, ...(revision ? { revision } : {}), day, sequenceContext, legacyAttendance: allLegacy.filter(r=>r.day.startsWith(`${month}-`)), configured: noticeConfigured(), students: students.docs.flatMap<Snapshot['students'][number]>(d => {
       const raw = d.data(); const base = { phoneUpdatedAt:raw.phoneUpdatedAt || '', courseUpdatedAt:raw.courseUpdatedAt || '', name: raw.name || '학생', phone: raw.phone || '', ...(raw.lifecycle ? { lifecycle: raw.lifecycle } : {}) };
       // Preserve existing single-account balances; do not silently duplicate them.
       if (accountById.has(d.id)) { const account = accountById.get(d.id)!; const attendanceGroup = courseGroup({ ...account, name: account.name || base.name }, raw, sourcesByStudent.get(d.id)); return [{ ...base, id: d.id, lifecycle:courseLifecycle(raw,d.id), instruments: service.studentSubjects(raw), ...(attendanceGroup ? { attendanceGroup } : {}) }]; }
@@ -121,6 +124,7 @@ export async function POST(request: Request) {
   try {
     sameOrigin(request); const actor = await manager(request); const input = await request.json();
     if(input.action==='previewAttendancePair')return Response.json(await service.correctAttendancePair(input,actor));
+    if(input.action==='saveTrialLesson')return Response.json(await service.saveTrialLesson(input,actor));
     const apply=async()=>{
     switch (input.action) {
       case 'setAcademyClosure': return Response.json({ok:true, ...await service.setAcademyClosure(input,actor)});

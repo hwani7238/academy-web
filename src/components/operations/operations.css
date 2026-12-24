@@ -247,3 +247,26 @@
 .whee-ops .academy-closure-dialog select{width:100%}
 .whee-ops .closure-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:#f1f5fa;border-radius:8px;padding:12px}
 .whee-ops .closure-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:20px}
+
+/* One-time trials are kept apart from enrolled students and pass counts. */
+.whee-ops .registration-head{flex-wrap:wrap;gap:12px}
+.whee-ops .registration-head>button{white-space:nowrap}
+.whee-ops .trial-switch,.whee-ops .trial-actions{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+.whee-ops .trial-switch button{flex:1}
+.whee-ops .trial-switch button[aria-pressed=true]{border-color:#3569ba;background:#eaf3ff;color:#17498d}
+.whee-ops .trial-picker,.whee-ops .trial-info{display:grid;gap:8px;margin:14px 0;overflow-wrap:anywhere}
+.whee-ops .trial-picker{max-height:45vh;overflow:auto}
+.whee-ops .trial-picker button{text-align:left;display:flex;justify-content:space-between;align-items:center}
+.whee-ops .trial-dialog form{margin-top:14px;display:grid;gap:12px}
+.whee-ops .trial-dialog .registration-grid>*{min-width:0}
+.whee-ops .trial-list{padding:12px 20px;display:grid;gap:6px;background:#f5f9ff;border-block:1px solid #dce8fa}
+.whee-ops .trial-list h3,.whee-ops .trial-list summary{font-size:14px;color:#244f86}
+.whee-ops .trial-list summary{cursor:pointer;padding:5px 0}
+.whee-ops .trial-list button{display:flex;width:100%;flex-wrap:wrap;gap:6px 14px;align-items:center;text-align:left;font-size:14px}
+.whee-ops .trial-list button span:last-child{margin-left:auto}
+.whee-ops .trial-list details button{margin-top:5px}
+.whee-ops .trial-state{background:#e6eeff;color:#234e92;border-radius:6px;padding:4px 7px;font-weight:700}
+.whee-ops .trial-state.attended{background:#daf6ed;color:#13634a}
+.whee-ops .trial-state.missed,.whee-ops .trial-state.cancelled{background:#edf0f5;color:#536176}
+.whee-ops .monthly-table td .trial-state{width:100%;padding:4px 1px;font-size:12px;white-space:normal}
+@media(max-width:480px){.whee-ops .trial-dialog .registration-grid{grid-template-columns:1fr}.whee-ops .trial-list{padding:10px}}

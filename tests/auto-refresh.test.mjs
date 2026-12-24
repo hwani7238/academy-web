@@ -37,7 +37,7 @@ test('combined endpoint authorizes first; unchanged revision skips all ledger qu
   assert.equal(first.status,200); assert.ok(snapshot.students); assert.equal(reads[0],'opsInvoices');
   assert.ok(reads.includes('opsAccounts')); reads.length=0;
   const same=await (await GET(request(snapshot.revision))).json();
-  assert.deepEqual(same,{unchanged:true,revision:snapshot.revision}); assert.deepEqual(reads,['opsInvoices','opsAccounts','opsLessonReferences','opsAttendance','opsAccounts','opsLegacyCorrections']);
+  assert.deepEqual(same,{unchanged:true,revision:snapshot.revision}); assert.deepEqual(reads,['opsInvoices','opsAccounts','opsLessonReferences','opsAttendance','opsAccounts','opsTrialLessons','opsLegacyCorrections']);
   calendarStamp='new-closure';
   const modified=await (await GET(request(snapshot.revision))).json();
   assert.notEqual(modified.revision,snapshot.revision);assert.equal(modified.academyCalendar.updatedAt,calendarStamp);

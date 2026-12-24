@@ -1,3 +1,4 @@
+import {trialChange,checkTrialDuplicate,checkTrialClosure,type TrialLesson} from './trial-lesson';
 import {firstMakeupLinks,advanceFirstMakeupPass} from './first-makeup-pass';
 import {projectLessonLedger} from './lesson-ledger';
 import {realignPasses} from './attendance-pair';
@@ -46,12 +47,32 @@ async function readCalendar(tx:Transaction, db:Firestore) {
   return (await tx.get(db.doc(calendarPath))).data() as AcademyCalendar | undefined;
 }
 
+export async function saveTrialLesson(input: Record<string,unknown>, actor:string) {
+  const db=database(), id=key(input.id);
+  return db.runTransaction(async tx=>{
+    const ref=db.doc('opsTrialLessons/'+id);
+    const [stored,calendar]=await Promise.all([tx.get(ref),readCalendar(tx,db)]);
+    const previous=stored.data() as TrialLesson|undefined;
+    const row=trialChange(input,previous,calendar,now());
+    if(row.status==='booked'){
+      const sameDay=await tx.get(db.collection('opsTrialLessons').where('day','==',row.day));
+      checkTrialDuplicate(row,sameDay.docs.map(d=>d.data() as TrialLesson));
+    }
+    if(previous)tx.set(ref,row);else tx.create(ref,row);
+    audit(tx,db,actor,'trial-lesson','',{trialId:id,operation:input.operation,day:row.day,
+      previousDay:previous?.day||'',before:previous?.status||'',after:row.status});
+    return {ok:true,trialLesson:row,changes:{trialLessons:[row]}};
+  });
+}
+
 export async function setAcademyClosure(input: Record<string,unknown>, actor: string) {
   const day = validDay(input.day), db = database();
   return db.runTransaction(async tx => {
     const current = await readCalendar(tx, db);
     const calendar = changeCalendar(current, day, input.closed as boolean, input.expectedUpdatedAt, seoulDay());
     if (input.closed) {
+      const trials=await tx.get(db.collection('opsTrialLessons').where('day','==',day));
+      checkTrialClosure(trials.docs.map(d=>d.data() as TrialLesson),day);
       const rows = await tx.get(db.collection('opsAttendance').where('day', '==', day));
       const conflicts = rows.docs.map(d=>d.data() as Attendance).filter(conflictsWithClosure);
       if (conflicts.length) throw Error('출결·보강 기록이 있는 학생이 있습니다. 먼저 출석표에서 확인해주세요. ' +

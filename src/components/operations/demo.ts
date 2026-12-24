@@ -1,3 +1,4 @@
+import {trialChange,checkTrialDuplicate,checkTrialClosure} from '@/lib/operations/trial-lesson';
 import {changeCalendar} from '@/lib/operations/academy-calendar';
 import {lessonUnitsOn} from '@/lib/operations/schedule';
 import {invoiceReviewPatch,invoiceReviewRevision} from '@/lib/operations/invoice-review';
@@ -34,7 +35,14 @@ export function sample(): Snapshot {
   return { legacyAttendance, sequenceContext: {positions:Object.fromEntries(accounts.map(a=>[a.id, a.planUnits-a.remaining])),cycleStarts:[]}, accounts, students: accounts.map(({ id, name, phone, sourceStudentId, subject, attendanceGroup }) => ({ id, name, phone, sourceStudentId, subject, attendanceGroup, instruments: subject ? [subject] : [] })), attendance: [], invoices: [], payments: [], notices: [], devices: [], day: seoulDay(), configured: false };
 }
 export function demoAction(current: Snapshot, input: Record<string, unknown>): { data: Snapshot; result: Record<string, unknown> } {
+  if(input.action==='saveTrialLesson'){
+    const rows=current.trialLessons||[];
+    const trialLesson=trialChange(input,rows.find(r=>r.id===input.id),current.academyCalendar,new Date().toISOString());
+    checkTrialDuplicate(trialLesson,rows);
+    return {data:{...current,trialLessons:[...rows.filter(r=>r.id!==trialLesson.id),trialLesson]},result:{ok:true,trialLesson}};
+  }
   if(input.action==='setAcademyClosure'){
+    if(input.closed)checkTrialClosure(current.trialLessons||[],String(input.day));
     const academyCalendar=changeCalendar(current.academyCalendar,String(input.day),input.closed as boolean,input.expectedUpdatedAt,seoulDay());
     return {data:{...current,academyCalendar},result:{ok:true}};
   }

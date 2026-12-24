@@ -240,3 +240,42 @@ test('paired correction keeps the canonical balance and links a completed makeup
   assert.equal(projection.labels['course-a_'+preview.makeupDay],'2');
   assert.equal(projection.currentMakeups,0);
 });
+
+function trialExample(t) {
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-24T08:00:00Z')});
+  const s=setup();
+  const input={action:'saveTrialLesson',operation:'create',id:'trial1',name:'체험 학생',group:'드럼',day:'2026-12-24',time:'16:00'};
+  const act=async(patch={})=>(await s.service.saveTrialLesson({...input,...patch},'owner')).trialLesson;
+  return {...s,input,act};
+}
+test('trial reservations require no enrollment and no receipt or deductions, even after attendance and undo',async t=>{
+  const s=trialExample(t);
+  const row=await s.act({units:9,status:'attended'});
+  assert.equal(row.status,'booked');assert.equal(row.phone,'');assert.equal(row.units,undefined);
+  await assert.rejects(s.act(),/바뀌/);
+  const saved=await s.act({operation:'attend',expectedUpdatedAt:row.updatedAt});
+  assert.equal(saved.status,'attended');
+  await assert.rejects(s.act({operation:'miss',expectedUpdatedAt:row.updatedAt}),/바뀌/);
+  const undone=await s.act({operation:'reopen',expectedUpdatedAt:saved.updatedAt});
+  assert.equal(undone.status,'booked');
+  const missed=await s.act({operation:'miss',expectedUpdatedAt:undone.updatedAt});
+  assert.equal(missed.status,'missed');
+  assert.ok([...s.records.keys()].every(p=>p.startsWith('opsAudit/')||p==='opsTrialLessons/trial1'));
+});
+test('trial dates, calendar closures, cancellation, duplicate prevention and rescheduling are transactional',async t=>{
+  const s=trialExample(t),day='2026-12-26';
+  for(const patch of [{day:'2026-12-23'},{day:'2026-12-25'},{phone:'abc'},{name:' '},{group:'unknown'},{time:'09:45'}])
+    await assert.rejects(s.act(patch));
+  const one=await s.act({phone:'010-0000-0100'});
+  await assert.rejects(s.act({id:'other',name:'체험학생'}),/동명이인/);
+  await s.act({id:'other',phone:'01000000200'});
+  const moved=await s.act({operation:'edit',expectedUpdatedAt:one.updatedAt,day});
+  const close=()=>s.service.setAcademyClosure({day,closed:true,expectedUpdatedAt:''},'owner');
+  await assert.rejects(s.act({operation:'attend',expectedUpdatedAt:moved.updatedAt}),/미래/);
+  await assert.rejects(close(),/시범/);
+  const cancelled=await s.act({operation:'cancel',expectedUpdatedAt:moved.updatedAt});
+  await close();
+  await assert.rejects(s.act({operation:'reopen',expectedUpdatedAt:cancelled.updatedAt}),/휴원/);
+  await assert.rejects(s.act({id:'new',day}),/휴원/);
+  assert.equal(s.records.get('opsTrialLessons/trial1').status,'cancelled');
+});

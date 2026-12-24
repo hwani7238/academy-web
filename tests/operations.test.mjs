@@ -1248,7 +1248,7 @@ test('weekday edits from either list update only that course in the shared snaps
 
 test('snapshot revision detects schedule-only edits and removal without attendance changes', async () => {
  const {operationsRevision}=setup().load('revision');
- const state={opsInvoices:[],opsLessonReferences:[],opsAttendance:[],opsAccounts:[],opsLegacyCorrections:[]},queries=[];
+ const state={opsInvoices:[],opsLessonReferences:[],opsAttendance:[],opsAccounts:[],opsTrialLessons:[],opsLegacyCorrections:[]},queries=[];
  const db={collection(name){const query={orderBy(field,dir){queries.push([name,field,dir]);return query},limit(n){assert.equal(n,1);return query},select(){return query},async get(){return {docs:state[name]}}};return query}};
  const doc=(id,value,updateTime)=>({id,data:()=>value,updateTime});
  const empty=await operationsRevision(db);
@@ -2060,7 +2060,9 @@ test('billing uses next-month leave records and an unpaid actual first lesson re
  const actual={...data,day:'2026-10-06',legacyAttendance:[],forecastAttendance:[],attendance:[{studentId:'p',day:'2026-10-05',status:'present',units:1}]};
  assert.equal(billingProjection(actual,'2026-10-06').upcoming[0].lessonDate,'2026-10-05');
 });
-test('confirming a projected first lesson is idempotent, dated, course scoped and never sends a message or changes the balance',async()=>{
+test('confirming a projected first lesson is idempotent, dated, course scoped and never sends a message or changes the balance',async t=>{
+ // This scenario needs consecutive open days, regardless of the wall clock.
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-22T07:00:00Z')});
  const s=setup();await s.seed('p',1);await s.seed('d',3);const today=s.load('model').seoulDay(),tomorrow=new Date(Date.parse(today)+86400000).toISOString().slice(0,10),weekday=new Date(tomorrow).getUTCDay();
  s.records.get('opsAccounts/p').schedule={rules:[{start:today,weekdays:[weekday]}],moves:[],updatedAt:'schedule-v1'};
  const a=structuredClone(s.records.get('opsAccounts/p')),input={studentId:'p',lessonDate:tomorrow,expectedUpdatedAt:a.updatedAt,expectedScheduleUpdatedAt:'schedule-v1'};
@@ -3680,7 +3682,9 @@ test('a moved prepaid first belongs to its invoice, but the following pass remai
  const records=['2026-11-13','2026-11-20','2026-11-27','2026-12-04'].map(day=>f.row(day));
  assert.deepEqual(check('2026-12-10',records),['2026-12-11']);
 });
-test('a stale billing form cannot create another invoice or receipt for a prepaid first',async()=>{
+test('a stale billing form cannot create another invoice or receipt for a prepaid first',async t=>{
+ // This scenario needs consecutive open days, regardless of the wall clock.
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-22T07:00:00Z')});
  const s=await canonicalServiceFixture(),today=s.load('model').seoulDay();
  const next=new Date(Date.parse(today)+86400000).toISOString().slice(0,10),account=s.records.get('opsAccounts/v2');
  account.schedule={rules:[{start:next,weekdays:[new Date(next).getUTCDay()]}],moves:[]};
@@ -3739,7 +3743,9 @@ test('first-day contract amendment keeps the first check-in, invoice and receipt
  assert.equal(s.records.get('opsInvoices/'+invoice.id).status,'paid');
 });
 
-test('a current pass can be reduced after its start while retaining lessons, receipt history and one invoice',async()=>{
+test('a current pass can be reduced after its start while retaining lessons, receipt history and one invoice',async t=>{
+ // This scenario needs consecutive open days, regardless of the wall clock.
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-22T07:00:00Z')});
  const s=await canonicalServiceFixture(),start='2026-10-05';
  for(const day of ['2026-10-04',start,'2026-10-06','2026-10-07'])
   await s.service.recordAttendance({studentId:'v2',day,status:'present',units:1},'owner');
@@ -3941,7 +3947,9 @@ test('identity guard permits a genuine next cycle despite an unpaid previous pas
  for(const status of ['paused','makeup_reserved','makeup'])assert.equal(find(a,[i],[{studentId:'p',day:'2026-11-25',status,units:0}],'2026-11-26','2026-11-25')?.id,'old');
  assert.equal(find(a,[{...i,studentId:'another'}],[],'2026-11-25','2026-11-25'),undefined);
 });
-test('unpaid canonical invoice owns a delayed first slot in previews and server transactions',async()=>{
+test('unpaid canonical invoice owns a delayed first slot in previews and server transactions',async t=>{
+ // This scenario needs consecutive open days, regardless of the wall clock.
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-22T07:00:00Z')});
  const s=await canonicalServiceFixture(),a=s.records.get('opsAccounts/v2');
  const today=s.load('model').seoulDay(),future=new Date(Date.parse(today)+86400000).toISOString().slice(0,10);
  Object.assign(a,{remaining:0,schedule:{rules:[{start:today,weekdays:[0,1,2,3,4,5,6]}],moves:[]}});
@@ -4126,7 +4134,9 @@ test('first advance makeup check-in completes a reservation and preserves its or
  await s.service.checkIn('advance','1234','device');assert.equal(s.records.get('opsAccounts/advance').remaining,7);
 });
 
-test('canonical first advance makeup creates a payable renewal before the original first date',async()=>{
+test('canonical first advance makeup creates a payable renewal before the original first date',async t=>{
+ // This scenario needs consecutive open days, regardless of the wall clock.
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-22T07:00:00Z')});
  const s=await canonicalServiceFixture();
  await s.service.recordAttendance({studentId:'v2',day:'2026-10-04',status:'present',units:1},'owner');
  const today=s.load('model').seoulDay(),tomorrow=s.load('model').seoulDay(new Date(Date.now()+86400000));
