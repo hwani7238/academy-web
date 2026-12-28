@@ -4220,3 +4220,40 @@ test('single lesson respects custom closures even without a recurring schedule',
  await assert.rejects(s.service.saveSchedule({action:'saveSingleLesson',studentId:s.id,day:'2026-12-24',units:1,expectedUpdatedAt:''},'owner'),/휴원일/);
  assert.deepEqual(s.records,before);
 });
+
+test('daily quick attendance records the time once and checks current schedule before charging',async()=>{
+ const s=setup();await s.seed('quick',8);
+ const day=s.load('model').seoulDay(), account=s.records.get('opsAccounts/quick');
+ const {dailyCheckinInput}=s.load('daily-roster');
+ account.schedule={rules:[],moves:[],singleLessons:[{day,units:2}]};
+ const input=dailyCheckinInput(account,undefined,day,day);
+ assert.equal(input.units,2);
+ assert.equal(dailyCheckinInput(account,undefined,day,'2000-01-01'),null);
+ for(const status of ['present','makeup','absent','late_cancel','sick','travel','paused','excused_sick']){
+  assert.equal(dailyCheckinInput(account,{status},day,day),null);
+ }
+ await assert.rejects(s.service.recordAttendance({...input,units:1},'owner'),/변경/);
+ await s.service.recordAttendance(input,'owner');
+ const row=s.records.get('opsAttendance/quick_'+day);
+ assert.equal(row.source,'manual');assert.equal(row.status,'present');
+ assert.equal(s.load('model').seoulDay(new Date(row.arrivalAt)),day);
+ assert.equal(s.load('daily-checkins').dailyCheckins([row],day).length,1);
+ await assert.rejects(s.service.recordAttendance(input,'owner'),/변경/);
+ assert.equal(s.records.get('opsAccounts/quick').remaining,6);
+ assert.equal(s.records.has('opsNotices/attendance_quick_'+day),false);
+});
+test('daily quick makeup retains the source date and does not charge an already charged absence',async()=>{
+ const s=setup();await s.seed('quick',8);
+ const day=s.load('model').seoulDay(), relatedDay='2026-09-02';
+ const {dailyCheckinInput}=s.load('daily-roster');
+ await s.service.recordAttendance({studentId:'quick',day:relatedDay,status:'late_cancel',units:1},'owner');
+ await s.service.recordAttendance({studentId:'quick',day,status:'makeup_reserved',units:0,relatedDay,note:'보강'},'owner');
+ const account=s.records.get('opsAccounts/quick'), key='opsAttendance/quick_'+day;
+ const input=dailyCheckinInput(account,s.records.get(key),day,day);
+ assert.equal(input.status,'makeup');
+ assert.equal(dailyCheckinInput(account,{additionalOnly:true,status:'cancelled',additionalMakeups:[{status:'makeup_reserved'}]},day,day),null);
+ await s.service.recordAttendance(input,'owner');
+ const row=s.records.get(key);
+ assert.equal(row.relatedDay,relatedDay);assert.equal(row.units,0);assert.equal(row.note,'보강');
+ assert.equal(row.status,'makeup');assert.ok(row.arrivalAt);assert.equal(s.records.get('opsAccounts/quick').remaining,7);
+});

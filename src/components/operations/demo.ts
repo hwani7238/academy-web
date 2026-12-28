@@ -215,7 +215,7 @@ export function demoAction(current: Snapshot, input: Record<string, unknown>): {
     account.remaining = adjustBalance(account.remaining, old?.units || 0, values.units);
     account.updatedAt=at;
     data.attendance = data.attendance.filter(a => a.id !== id);
-    data.attendance.push({ ...old, ...values,...(passId?{passId}:{}), id, studentId: account.id, name: account.name, at: old?.at || at, source: old?.source || 'manual', updatedAt: at });
+    data.attendance.push({ ...old, ...values,...(passId?{passId}:{}), id, studentId: account.id, name: account.name, at: old?.at || at, source: old?.source || 'manual', updatedAt: at, ...(input.dailyCheckin === true ? {source:'manual' as const, arrivalAt:at, at} : {}) });
     delete data.attendance[data.attendance.length-1].range; delete data.attendance[data.attendance.length-1].additionalOnly;
     if (account.remaining <= 0 && values.units > (old?.units || 0)) invoice(account);
     if (account.remaining > 0 && values.units < (old?.units || 0)) { const open = data.invoices.find(i => i.id === account.openInvoiceId); if (open?.status==='open' && !open.reservedPass) Object.assign(open,invoiceReviewPatch({kind:values.status==='cancelled'?'attendance_cancelled':'attendance_changed',day:values.day,beforeRemaining,afterRemaining:account.remaining},at)); }

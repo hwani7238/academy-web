@@ -270,3 +270,5 @@
 .whee-ops .trial-state.missed,.whee-ops .trial-state.cancelled{background:#edf0f5;color:#536176}
 .whee-ops .monthly-table td .trial-state{width:100%;padding:4px 1px;font-size:12px;white-space:normal}
 @media(max-width:480px){.whee-ops .trial-dialog .registration-grid{grid-template-columns:1fr}.whee-ops .trial-list{padding:10px}}
+
+.whee-ops .daily-waiting button.daily-checkin{display:block;margin-top:6px;min-height:40px;min-width:74px;white-space:nowrap}

@@ -28,7 +28,7 @@ import type { User } from 'firebase/auth';
 import { Account, Attendance, Invoice, Snapshot, METHODS, seoulDay, ATTENDANCE_LABELS } from '@/lib/operations/model';
 import { AttendanceTimeDialog } from './AttendanceTimeDialog';
 import { orderDailyAttendance, type DailyAttendanceOrder } from '@/lib/operations/attendance-order';
-import { dailyExpectedLessons } from '@/lib/operations/daily-roster';
+import { dailyCheckinInput, dailyExpectedLessons } from '@/lib/operations/daily-roster';
 import { dailyCheckins } from '@/lib/operations/daily-checkins';
 import { attendanceClock } from '@/lib/operations/attendance-time';
 import { AttendanceEdit } from './AttendanceEdit';
@@ -169,6 +169,7 @@ export function Operations({ demo = false }: { demo?: boolean }) {
     return dailyOrder==='name'?nameOrder():0;
   });
   const dailyRecords=new Map(data.attendance.filter(r=>r.day===day).map(r=>[r.studentId,r]));
+  const legacyToday = new Set(data.legacyAttendance?.filter(r => r.day === day).map(r => r.studentId));
   const hasAdditionalBooking=(studentId:string)=>dailyRecords.get(studentId)?.additionalMakeups?.some(m=>m.status==='makeup_reserved')||false;
   const bookingRows=dailyRows.filter(r=>hasAdditionalBooking(r.studentId));
   const shownDailyRows=dailyMakeupOnly?bookingRows:dailyRows;
@@ -208,7 +209,7 @@ export function Operations({ demo = false }: { demo?: boolean }) {
     {tab === 'announcements' && <Announcements user={user} data={data} demo={demo}/> }
     {tab === 'monthly' && <MonthlyAttendance data={data} day={day} busy={busy} loading={!demo && loadedDay !== day} onDayChange={setDay} save={act} />}
     {tab === 'today' && <>
-      <div className="section-head"><div><div style={{display:'flex',alignItems:'center',gap:14,flexWrap:'wrap'}}><h2>당일 출석 현황</h2><AttendanceDateNav day={day} today={todayDate} disabled={busy} onChange={next=>{setTimeAttendance(null);setPanel(null);setMessage('');setDay(next);}}/></div><p>정규 수업과 보강 상태를 함께 표시합니다. 주황색은 보강 예약, 초록색은 보강 완료입니다. 예약만으로 출석·차감 처리되지 않습니다.</p><p>{dailyLoading?'선택한 날짜를 불러오는 중…':<>출석 {todayAttendance.length}건 · {day>todayDate?'수업 예정':'미출석/사전 결석'} {waitingLessons.length}건 · 전체 {dailyRows.length}건</>}</p></div></div>
+      <div className="section-head"><div><div style={{display:'flex',alignItems:'center',gap:14,flexWrap:'wrap'}}><h2>당일 출석 현황</h2><AttendanceDateNav day={day} today={todayDate} disabled={busy} onChange={next=>{setTimeAttendance(null);setPanel(null);setMessage('');setDay(next);}}/></div><p>{day===todayDate&&'학생 이름 아래 출석을 누르면 현재 시각으로 기록됩니다. '}정규 수업과 보강 상태를 함께 표시합니다. 주황색은 보강 예약, 초록색은 보강 완료입니다. 예약만으로 출석·차감 처리되지 않습니다.</p><p>{dailyLoading?'선택한 날짜를 불러오는 중…':<>출석 {todayAttendance.length}건 · {day>todayDate?'수업 예정':'미출석/사전 결석'} {waitingLessons.length}건 · 전체 {dailyRows.length}건</>}</p></div></div>
       {!dailyLoading&&!dailyMakeupOnly&&<TrialList rows={trialsToday} open={setTrial} busy={busy} daily/>}
       <div className="daily-makeup-toolbar" role="group" aria-label="추가 보강 보기"><button type="button" aria-pressed={!dailyMakeupOnly} onClick={()=>setDailyMakeupOnly(false)}>전체 {dailyRows.length}건</button><button type="button" className="daily-makeup-filter" aria-pressed={dailyMakeupOnly} onClick={()=>setDailyMakeupOnly(true)}>추가 보강 예약만 보기 · {bookingRows.length}건</button>{additionalBookingCount>0&&<span>추가 보강 예약 총 {additionalBookingCount}회</span>}</div>
       {dailyLoading ? <p role="status">선택한 날짜의 출석 현황을 불러오는 중…</p> : shownDailyRows.length ? <div className="table-wrap"><table><thead><tr>
@@ -216,8 +217,15 @@ export function Operations({ demo = false }: { demo?: boolean }) {
         <th>정규 수업 · 보강</th><th><span className="attendance-sort-heading">등원 시간<button className="attendance-sort-button" aria-label={dailyOrder==='earliest'?'나중에 온 순으로 정렬':'빨리 온 순으로 정렬'} onClick={()=>setDailyOrder(v=>v==='earliest'?'latest':'earliest')}>{dailyOrder==='latest'?'↓':'↑'}</button></span></th><th>차감</th><th>현재 잔여</th><th>비고</th><th>관리</th>
       </tr></thead><tbody>{shownDailyRows.map(({studentId,arrival:a,waiting},index)=>{
         const account=data.accounts.find(s=>s.id===studentId),name=account?.name||a?.name||data.students.find(s=>s.id===studentId)?.name||'학생';
-        return <tr key={studentId} className={`${a?'daily-arrived':'daily-waiting'}${hasAdditionalBooking(studentId)?' daily-has-makeup-booking':''}${index===firstAbsenceIndex&&index>0?' daily-absence-start':''}`}><td><strong>{displayCourseName(name)}</strong><small>{account?.checkinSuffixes.filter(n=>/^[0-9]{4}$/.test(n)).join(' · ')||'—'}</small></td>
-          <td><DailyLessonStatus row={dailyRecords.get(studentId)} scheduled={!!plannedLesson(account?.schedule,day)} future={day>todayDate}/>{a?.source==='manual'&&<small>수동 출석</small>}</td><td>{a?<button className="attendance-time-button" disabled={busy} aria-label={`${name} 출석 시간 수정`} onClick={()=>setTimeAttendance({...a})}><span>{attendanceClock(a)||'시간 미기록'}</span><span aria-hidden="true">⋮</span></button>:<span>—{waiting?.lessonTime&&<small>수업 {waiting.lessonTime}</small>}</span>}</td>
+        const record = dailyRecords.get(studentId);
+        const checkin = waiting && account && (record || !legacyToday.has(studentId))
+          ? dailyCheckinInput(account, record, day, todayDate) : null;
+        const label = checkin?.status === 'makeup' ? '보강 출석' : checkin && checkin.units > 1 ? `출석 ${checkin.units}회` : '출석';
+        return <tr key={studentId} className={`${a?'daily-arrived':'daily-waiting'}${hasAdditionalBooking(studentId)?' daily-has-makeup-booking':''}${index===firstAbsenceIndex&&index>0?' daily-absence-start':''}`}><td><strong>{displayCourseName(name)}</strong><small>{account?.checkinSuffixes.filter(n=>/^[0-9]{4}$/.test(n)).join(' · ')||'—'}</small>
+          {checkin && <button type="button" className="primary daily-checkin" disabled={busy}
+            aria-label={`${name} ${label}`} onClick={() => click(checkin)}>{label}</button>}
+          </td>
+          <td><DailyLessonStatus row={record} scheduled={!!plannedLesson(account?.schedule,day)} future={day>todayDate}/>{a?.source==='manual'&&<small>수동 출석</small>}</td><td>{a?<button className="attendance-time-button" disabled={busy} aria-label={`${name} 출석 시간 수정`} onClick={()=>setTimeAttendance({...a})}><span>{attendanceClock(a)||'시간 미기록'}</span><span aria-hidden="true">⋮</span></button>:<span>—{waiting?.lessonTime&&<small>수업 {waiting.lessonTime}</small>}</span>}</td>
           <td>{a?`${a.units+(a.additionalMakeups||[]).filter(m=>m.status==='makeup').reduce((sum,m)=>sum+m.units,0)}회`:'—'}</td><td>{account?`${account.remaining}회`:'—'}</td><td>{a?.note||'—'}</td><td>{a?<button disabled={busy} onClick={()=>setPanel({type:'adjust',row:a})}>수정</button>:'—'}</td></tr>;
       })}</tbody></table></div>:<div className="empty"><h3>{dailyMakeupOnly?'추가 보강 예약이 있는 학생이 없습니다.':trialsToday.length?'정규 수업과 보강은 없습니다.':'이 날짜의 수업 예정 학생과 출석 기록이 없습니다.'}</h3><p>{dailyMakeupOnly?'완료된 보강과 정규 출석은 전체 목록에서 확인할 수 있습니다.':'학생의 수업 요일 또는 보강 예약을 등록하면 예정 명단에 표시됩니다.'}</p></div>}
     </>}
