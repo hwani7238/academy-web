@@ -8,7 +8,7 @@ import { TeacherArrivalDialog } from './TeacherArrivalDialog';
 import { useEffect, useState } from 'react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { auth } from '@/lib/firebase';
-import { compareTeacherAttendance, type TeacherAttendanceOrder, koreaDay, type TeacherArrival, type TeacherAttendanceData, type TeacherWaiting } from '@/lib/teacher-attendance';
+import { compareTeacherAttendance, waitingStatusPriority, type TeacherAttendanceOrder, koreaDay, type TeacherArrival, type TeacherAttendanceData, type TeacherWaiting } from '@/lib/teacher-attendance';
 
 const clock = (value: string) => value ? new Date(value).toLocaleTimeString('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false }) : '시간 미기록';
 
@@ -100,6 +100,12 @@ export function TeacherAttendance() {
   const arrivals = (data?.arrivals || []).filter(row => courseFilter === '전체' || row.course === courseFilter);
   const waiting = (data?.waiting || []).filter(row => courseFilter === '전체' || row.course === courseFilter);
   const rows = [...arrivals.map(arrival=>({studentId:arrival.studentId,name:arrival.name,course:arrival.course,arrival,waiting:undefined as TeacherWaiting|undefined})),...waiting.map(waiting=>({studentId:waiting.studentId,name:waiting.name,course:waiting.course,arrival:undefined as TeacherArrival|undefined,waiting}))].sort((a,b)=>compareTeacherAttendance(a,b,order));
+  const expectedCount = waiting.filter(item => waitingStatusPriority(item.status) === 0).length;
+  const groups = [
+    { id: 'arrived', label: '', rows: rows.slice(0, arrivals.length) },
+    { id: 'expected', label: day > today ? '수업 예정' : '미출석', rows: rows.slice(arrivals.length, arrivals.length + expectedCount) },
+    { id: 'absent', label: day < today ? '결석 · 당일 취소' : '결석 예정 · 당일 취소', rows: rows.slice(arrivals.length + expectedCount) },
+  ];
   return <main className="min-h-screen bg-slate-50 text-slate-900">
     <header className="border-b bg-white px-5 py-5"><div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4">
       <div><p className="text-xs font-bold tracking-widest text-blue-700">WHEE MUSIC</p><h1 className="mt-1 text-2xl font-bold">출석 현황 · 피아노·드럼</h1></div>
@@ -124,11 +130,18 @@ export function TeacherAttendance() {
               <th className="whitespace-nowrap px-4 py-3" aria-sort={order==='name'?'ascending':'none'}><span className="inline-flex items-center gap-2">학생<button className="rounded border border-slate-300 bg-white px-2 py-1 text-xs" aria-label="학생 이름 가나다순 정렬" aria-pressed={order==='name'} onClick={()=>setOrder('name')}>ㄱㄴㄷ</button></span></th>
               <th className="whitespace-nowrap px-4 py-3">과목</th>
               <th className="whitespace-nowrap px-4 py-3" aria-sort={order==='earliest'?'ascending':order==='latest'?'descending':'none'}><span className="inline-flex items-center gap-2">등원 시간<button className="rounded border border-slate-300 bg-white px-2 py-1 text-xs" aria-label={order==='earliest'?'나중에 온 순으로 정렬':'빨리 온 순으로 정렬'} aria-pressed={order!=='name'} onClick={()=>setOrder(value=>value==='earliest'?'latest':'earliest')}>{order==='latest'?'↓':'↑'}</button></span></th>
-              <th className="whitespace-nowrap px-4 py-3">상태</th></tr></thead><tbody>{rows.map(({studentId,name,course,arrival:row,waiting})=><tr key={studentId} className={`border-t ${row?'text-black':'text-[#737373]'}`} data-attendance={row?'arrived':'waiting'}>
+              <th className="whitespace-nowrap px-4 py-3">상태</th></tr></thead>
+            {groups.filter(group => group.rows.length).map(group => <tbody key={group.id}>
+              {group.label && <tr>
+                <th scope="rowgroup" colSpan={4} className={`border-t-4 px-4 py-2 text-left font-semibold ${group.id === 'absent' ? 'border-rose-300 bg-rose-50 text-rose-900' : 'border-slate-300 bg-slate-100 text-slate-700'}`}>
+                  {group.label} <span className="ml-1 tabular-nums">{group.rows.length}건</span>
+                </th>
+              </tr>}
+              {group.rows.map(({studentId,name,course,arrival:row,waiting})=><tr key={studentId} className={`border-t ${row?'text-black':'text-[#737373]'}`} data-attendance={row?'arrived':'waiting'}>
               <td className="whitespace-nowrap px-4 py-4 font-semibold">{name}</td><td className="px-4 py-4">{course}</td>
               <td className="whitespace-nowrap px-4 py-4 tabular-nums">{row?viewingToday?<button aria-label={`${row.name} 등원 시간 수정`} onClick={()=>{setMessage('');setEditor({row});}} className="inline-flex min-h-11 items-center gap-2 rounded-full border border-black/10 bg-white px-4 py-2 text-black shadow-sm hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"><Clock3 size={16} aria-hidden="true"/><span className="text-base font-bold">{clock(row.arrivalAt)}</span></button>:<span className="font-semibold">{clock(row.arrivalAt)}</span>:<span>—{waiting?.lessonTime&&<small className="mt-1 block">수업 {waiting.lessonTime}</small>}</span>}</td>
               <td className="whitespace-nowrap px-4 py-4">{row?<><span>{row.status==='makeup'?'보강 출석':'출석'}</span>{row.source==='teacher'&&<span className="ml-2 text-xs">강사 확인</span>}{row.source==='manual'&&<span className="ml-2 text-xs">수동 출석</span>}</>:waitingLabels[waiting!.status]}</td>
-            </tr>)}</tbody></table></div>
+            </tr>)}</tbody>)}</table></div>
             {!rows.length&&<p role="status" className="p-10 text-center text-sm text-slate-500">선택한 날짜의 수업 예정 학생과 출석 기록이 없습니다.</p>}
           </section>}
         </>}

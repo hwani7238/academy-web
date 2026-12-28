@@ -48,3 +48,23 @@ test('course filter and time ordering keep unknown times and waiting students at
  }
  html=render(data,'',day,'어린이 피아노');assert.match(html,/가늦음/);assert.doesNotMatch(html,/하빠름|다예정/);
 });
+
+test('roster dividers follow arrivals and distinguish expected students from recorded absences',()=>{
+ const day='2026-12-28';
+ const lesson=(name,status,course='드럼')=>({studentId:name,name,course,status,lessonTime:''});
+ const data={day,arrivals:[{...lesson('가도착','present'),id:'a',source:'manual',arrivalAt:''}],
+  waiting:[lesson('나취소','late_cancel'),lesson('다병가','sick'),lesson('라예약','makeup_reserved'),lesson('마대기','waiting','어린이 피아노')]};
+ for(const order of ['name','earliest','latest']){
+  const html=render(data,'',day,'전체',order);
+  const headers=html.match(/<th scope="rowgroup".*?<\/th>/g);
+  assert.equal(headers.length,2);
+  assert.match(headers[0],/미출석.*2건/);
+  assert.match(headers[1],/결석 예정 · 당일 취소.*2건/);
+  const sequence=['가도착',headers[0],'라예약','마대기',headers[1],'다병가','나취소'];
+  for(let i=1;i<sequence.length;i++)assert.ok(html.indexOf(sequence[i-1])<html.indexOf(sequence[i]));
+ }
+ const filtered=render(data,'',day,'어린이 피아노');
+ assert.doesNotMatch(filtered,/결석 예정/);
+ assert.match(filtered,/scope="rowgroup".*미출석.*1건/);
+ assert.doesNotMatch(render({...data,waiting:[]}),/rowgroup/);
+});
