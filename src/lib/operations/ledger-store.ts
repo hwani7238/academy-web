@@ -76,7 +76,12 @@ export function ledgerDatabase():Firestore{
      const before = projectLessonLedger(e.account,seed,e.attendance,e.invoices,today);
      const pass = before.passes.find(p => (historicalContract || p.id === before.currentPassId) && p.invoiceId === old.id);
      const expectedStart = historicalContract ? (amendment?.data?.detail as {day:string}).day : e.account.currentPassStart;
-     if (!pass || pass.start !== expectedStart || pass.start > today)
+     // Only the already allocated first contract can be edited before its start.
+     // A future renewal must stay in the separate reservation flow.
+     const beforeStart = !historicalContract && (amendment?.data?.detail as {beforeStart?:boolean})?.beforeStart===true;
+     const first = beforeStart && pass===before.passes[0] && pass?.id===e.account.currentPassId &&
+       old.allocationState==='allocated' && !old.reservedPass && pass?.invoiceId===old.id;
+     if (!pass || pass.start !== expectedStart || (pass.start > today && !first))
       throw Error('현재 사용 중인 수강권을 다시 확인해주세요.');
      // Include reserved absences and future recorded lessons. Shrinking a pass
      // must not move existing lesson allocations onto another invoice.
@@ -135,7 +140,7 @@ export function ledgerDatabase():Firestore{
     const current=projection.passes.find(p=>p.id===projection.currentPassId)!;
     const open=invoices.filter(i=>i.status==='open'&&i.paid<i.amount).sort((a,b)=>(a.lessonDate||'9999').localeCompare(b.lessonDate||'9999'))[0];
     const revision=hash(JSON.stringify([projection,seed.adjustments,attendance,invoices,payments]));
-    const updated:Account={...account,ledgerVersion:2,ledgerRevision:revision,currentPassId:current.id,currentPassStart:current.start,remaining:projection.currentRemaining,upcomingPasses:projection.passes.filter(p=>p.invoiceId&&p.start>today).map(p=>({start:p.start,remaining:p.remaining})),previousMakeups:projection.previousMakeups,currentMakeups:projection.currentMakeups,planUnits:current.units,planAmount:current.amount,openInvoiceId:open?.id||null,updatedAt:stamp,...(account.nextPass&&activePasses.some(p=>p.invoiceId===account.nextPass!.invoiceId)?{nextPass:null}:{})};
+    const updated:Account={...account,ledgerVersion:2,ledgerRevision:revision,currentPassId:current.id,currentPassStart:current.start,remaining:projection.currentRemaining,upcomingPasses:projection.passes.filter(p=>p.id!==current.id&&p.invoiceId&&p.start>today).map(p=>({start:p.start,remaining:p.remaining})),previousMakeups:projection.previousMakeups,currentMakeups:projection.currentMakeups,planUnits:current.units,planAmount:current.amount,openInvoiceId:open?.id||null,updatedAt:stamp,...(account.nextPass&&activePasses.some(p=>p.invoiceId===account.nextPass!.invoiceId)?{nextPass:null}:{})};
     seed.passes=projection.passes.filter(p=>p.actual||!!p.invoiceId).map(({id,invoiceId,start,units,amount,openingUsed,openingOrdinal,fixedStart})=>({id,invoiceId,start,units,amount,...(openingUsed?{openingUsed}:{}),...(openingOrdinal?{openingOrdinal}:{}),...(fixedStart?{fixedStart}:{})}));
     writes.push({kind:'update',ref:db.doc(`opsAccounts/${id}`),data:{...updated}});
     writes.push({kind:'set',ref:db.doc(`opsCourseLedgers/${id}`),data:JSON.parse(JSON.stringify({version:2,seed,projection,revision,asOf:today,updatedAt:stamp}))});

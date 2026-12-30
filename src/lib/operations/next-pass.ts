@@ -1,4 +1,15 @@
 import {integer,seoulDay,validDay,type Account,type Invoice,type Attendance} from './model';
+// An initial registration may already own a dated, allocated invoice before its first visit.
+export function currentPassInvoice(account:Account,invoices:Invoice[]){
+ if(!account.currentPassStart||!account.currentPassId)return;
+ const matches=invoices.filter(i=>i.studentId===account.id&&i.status!=='cancelled'&&
+   ((i.lessonDate||i.cycleStart)===account.currentPassStart||(i.passId||i.id)===account.currentPassId));
+ if(matches.length!==1)return;
+ const i=matches[0];
+ if((i.passId||i.id)===account.currentPassId&&(i.lessonDate||i.cycleStart)===account.currentPassStart&&
+   !i.reservedPass&&i.allocationState==='allocated'&&!i.needsReview&&!i.linkReview&&i.id!==account.nextPass?.invoiceId)return i;
+}
+
 export type NextPass={units:number;amount:number;mode:'depleted'|'date';start:string;note:string;invoiceId:string;reservedOn:string};
 export function nextPassInput(input:Record<string,unknown>,invoiceId:string,today=seoulDay()):NextPass{
  const units=integer(input.units,1,200,'등록 횟수'),amount=integer(input.amount,1,100000000,'수강료');

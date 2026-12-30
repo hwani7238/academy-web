@@ -13,7 +13,7 @@ export { repairHistoricalPass } from './historical-pass-repair';
 import { passInvoice, passDay, allocatedPass, lessonPass, nextRecordedCycle, paymentPass, unresolvedReceipts, requireClearPassLinks, requireUniquePass } from './pass-link';
 import {monthlyInvoice} from './monthly-payment';
 import {paymentCancellation} from './payment-cancellation';
-import {nextPassInput,nextPassDue,activateNextPass,recordedPassStart} from './next-pass';
+import {currentPassInvoice,nextPassInput,nextPassDue,activateNextPass,recordedPassStart} from './next-pass';
 import {passHistoryInput} from './pass-history';
 import {placeTimetableLesson,placeRegularTimetableLesson} from './timetable';
 import { legacyAttendanceAppearance } from './attendance-appearance';
@@ -1138,16 +1138,21 @@ export async function saveNextPass(input:Record<string,unknown>,actor:string){
   const receipts=(await tx.get(db.collection('opsPayments').where('studentId','==',id))).docs.map(d=>d.data() as Payment);
   const today = seoulDay();
   const sameDay = invoices.filter(i => i.status !== 'cancelled' && (i.lessonDate || i.cycleStart) === input.start);
-  if (!input.cancel && input.mode === 'date' && typeof input.start === 'string' && input.start <= today && input.start === account.currentPassStart && sameDay.length === 1) {
+  if (!input.cancel && input.mode === 'date' && typeof input.start === 'string' && input.start === account.currentPassStart && sameDay.length === 1) {
    const bill = sameDay[0];
    const passId = bill.passId || bill.id;
-   if (account.currentPassId !== passId || bill.reservedPass || bill.allocationState !== 'allocated' ||
-       bill.needsReview || bill.linkReview) {
+   const beforeStart = input.start > today;
+   if (beforeStart && (input.amendCurrent!==true || input.expectedInvoiceId!==bill.id))
+    throw Error('이 날짜에 이미 등록한 수강권이 있습니다. 수강권 관리에서 시작 전 수강권 변경을 선택해주세요.');
+   if (input.expectedInvoiceId!==undefined && (input.expectedInvoiceId!==bill.id ||
+       input.expectedInvoiceUpdatedAt!==(bill.updatedAt||'')))
+    throw Error('청구가 변경됐습니다. 수강권 관리를 다시 열어주세요.');
+   if (currentPassInvoice(account,invoices)?.id!==bill.id) {
     throw Error('현재 사용 중인 수강권과 청구 연결을 확인해주세요.');
    }
    const terms = nextPassInput(input,bill.id,today);
    if (terms.amount !== bill.amount) {
-    if (bill.paid || receipts.some(p => p.invoiceId === bill.id)) throw Error('수납 기록이 있는 수강권은 수강료를 유지하고 횟수만 변경할 수 있습니다.');
+    if (bill.status==='paid'||bill.paid || receipts.some(p => p.invoiceId === bill.id)) throw Error('수납 기록이 있는 수강권은 수강료를 유지하고 횟수만 변경할 수 있습니다.');
     const notice = (await tx.get(db.doc('opsNotices/billing_'+bill.id))).data();
     if (notice && !['cancelled','failed','blocked'].includes(notice.status)) throw Error('이미 요청한 결제 안내 금액을 먼저 확인해주세요.');
    }
@@ -1164,9 +1169,12 @@ export async function saveNextPass(input:Record<string,unknown>,actor:string){
    tx.update(ref,{planUnits:terms.units,planAmount:terms.amount,remaining,updatedAt:stamp,
     initialPlanUnits:account.initialPlanUnits||account.planUnits,
     passHistory:[...(account.passHistory||[]).filter(p=>p.start!==terms.start),{start:terms.start,units:terms.units}].sort((a,b)=>a.start.localeCompare(b.start))});
-   audit(tx,db,actor,'amend-current-pass',id,{invoiceId:bill.id,day:terms.start,before:{units:bill.units,amount:bill.amount},after:{units:terms.units,amount:terms.amount},note:terms.note});
+   audit(tx,db,actor,'amend-current-pass',id,{invoiceId:bill.id,day:terms.start,beforeStart,before:{units:bill.units,amount:bill.amount},after:{units:terms.units,amount:terms.amount},note:terms.note});
    return;
   }
+  if(!input.cancel&&account.currentPassStart&&account.currentPassStart>today&&!previous&&
+    (input.mode==='depleted'||(input.mode==='date'&&String(input.start)<=account.currentPassStart)))
+   throw Error('첫 수업 전입니다. 기존 수강권을 변경하거나, 다음 수강권의 시작일을 첫 수업일 이후로 지정해주세요.');
   if(input.amendCurrent===true||input.amendToday===true)throw Error('현재 수강권이 변경됐습니다. 다시 확인해주세요.');
   if(input.cancel!==true&&input.mode==='date'&&sameDay.some(i=>i.id!==previous?.invoiceId))throw Error('해당 날짜에 다른 수강권 청구가 있습니다. 1회차 날짜를 확인해주세요.');
   if(input.cancel!==true)requireClearPassLinks(invoices);
