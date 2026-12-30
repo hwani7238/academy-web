@@ -20,6 +20,7 @@ import { legacyAttendanceAppearance } from './attendance-appearance';
 import { guardianPhone, contactAccount } from './student-contact';
 import { invoiceForPlan } from './plan-invoice';
 import { academyClosed, calendarPath, changeCalendar, conflictsWithClosure, withCalendar, type AcademyCalendar } from './academy-calendar';
+import { dailyCheckinInput } from './daily-roster';
 import { plannedLesson, lessonUnitsOn } from './schedule';
 import { paymentDateInput } from './billing-display';
 import { reviewBalance, type BalanceAudit, type BalanceSource } from './balance-review';
@@ -739,7 +740,20 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     const ref = db.doc(`opsAttendance/${id}`); const accountRef = db.doc(`opsAccounts/${studentId}`);
     const [previous, accountSnap] = await Promise.all([tx.get(ref), tx.get(accountRef)]);
     const old = previous.data() as Attendance | undefined; let account = accountSnap.data() as Account | undefined;
-    const closed = academyClosed(values.day, await readCalendar(tx,db));
+    const calendar = await readCalendar(tx,db);
+    const closed = academyClosed(values.day, calendar);
+    const quick = input.dailyCheckin === true;
+    if (quick) {
+      const planned = account && dailyCheckinInput(withCalendar(account, calendar), old, values.day, seoulDay());
+      if (!planned || planned.status !== values.status || planned.units !== values.units ||
+          planned.relatedDay !== values.relatedDay || planned.expectedUpdatedAt !== input.expectedUpdatedAt) {
+        throw new HttpError(409, '출결 또는 수업 일정이 변경됐습니다. 새로고침 후 확인해주세요.');
+      }
+      const owner = await tx.get(db.doc(`students/${account!.sourceStudentId || studentId}`));
+      if (!owner.exists || enrollmentState(courseLifecycle(owner.data()!, studentId), values.day) !== 'active') {
+        throw new HttpError(409, '재원 상태를 확인해주세요.');
+      }
+    }
     if (closed && !policy && values.status!=='cancelled' && values.day>=seoulDay()) throw Error('학원 휴원일에는 출결을 등록할 수 없습니다.');
     // This trusted server-only policy is checked inside the same transaction as
     // the write, so a concurrent check-in or schedule/lifecycle edit wins safely.
@@ -769,7 +783,8 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     const passRecords=(await tx.get(db.collection('opsAttendance').where('studentId','==',studentId))).docs.map(d=>d.data() as Attendance);
     if(old?.additionalMakeups?.some(m=>m.status==='makeup')&&!['present','makeup'].includes(values.status))throw Error('같은 날 추가 보강이 있습니다. 추가 보강을 먼저 취소한 뒤 출결 상태를 바꿔주세요.');
     if(old&&(old.status!==values.status||old.units!==values.units)&&passRecords.some(r=>r.additionalMakeups?.some(m=>m.status==='makeup'&&m.relatedDay===values.day)))throw Error('이 수업에 연결된 추가 보강이 있습니다. 추가 보강을 먼저 취소한 뒤 원수업을 수정해주세요.');
-    const edited:Attendance={...old,...values,id,studentId,name:account.name,source:old?.source||'manual',at:old?.at||stamp,updatedAt:stamp};
+    const edited:Attendance={...old,...values,id,studentId,name:account.name,source:old?.source||'manual',at:old?.at||stamp,updatedAt:stamp,
+      ...(quick ? {source:'manual' as const, arrivalAt:stamp, at:stamp} : {})};
     delete edited.range; delete edited.additionalOnly;
     const advance=advanceFirstMakeupPass(account,passRows,passRecords,edited,stamp,invoiceId);
     const reconciliation=advance?null:reconcileAttendance(account,passRows,passRecords,edited,stamp,invoiceId);
@@ -795,8 +810,7 @@ export async function recordAttendance(input: Record<string, unknown>, actor: st
     const review = account.ledgerVersion!==2 && remaining > 0 && values.units < (old?.units || 0);
     const reviewPatch = review && currentInvoice?.data()?.status === 'open' && !currentInvoice.data()?.reservedPass ? invoiceReviewPatch({kind:values.status==='cancelled'?'attendance_cancelled':'attendance_changed',day:values.day,beforeRemaining:accountSnap.data()!.remaining,afterRemaining:remaining},stamp) : undefined;
     if (reviewPatch) tx.update(currentInvoice!.ref, reviewPatch);
-    const attendance:Attendance={ ...old, ...values,...(pass.passId?{passId:pass.passId}:{}), id, studentId, name: account.name, source: old?.source || 'manual', at: old?.at || stamp, updatedAt: stamp };
-    delete attendance.range; delete attendance.additionalOnly;
+    const attendance:Attendance={ ...edited, ...(pass.passId?{passId:pass.passId}:{}) };
     const updatedAccount={...account,remaining,openInvoiceId,updatedAt:stamp};
     tx.set(ref, attendance);
     tx.update(accountRef, { ...account, remaining, openInvoiceId, updatedAt: stamp });
