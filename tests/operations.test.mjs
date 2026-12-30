@@ -4221,6 +4221,67 @@ test('single lesson respects custom closures even without a recurring schedule',
  assert.deepEqual(s.records,before);
 });
 
+async function prestartFixture(t){
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-30T03:00:00Z')});
+ const s=setup(),start='2026-12-31';
+ const {studentId}=await s.service.registerStudent({requestId:'advance-registration',name:'테스트',phone:'010-0000-1001',
+  group:'어린이 피아노(1관)',planUnits:4,remaining:4,planAmount:120000,firstLessonDate:start},'owner');
+ const account=()=>s.records.get('opsAccounts/'+studentId);
+ const invoiceId=account().openInvoiceId,invoice=()=>s.records.get('opsInvoices/'+invoiceId);
+ const input=()=>({studentId,mode:'date',start,units:8,amount:160000,amendCurrent:true,
+   expectedUpdatedAt:account().updatedAt,expectedInvoiceId:invoiceId,expectedInvoiceUpdatedAt:invoice().updatedAt||''});
+ const save=(v=input())=>s.service.saveNextPass(v,'owner');
+ const bills=()=>[...s.records].filter(([k])=>k.startsWith('opsInvoices/')).map(([,v])=>v);
+ return {...s,start,studentId,account,invoiceId,invoice,input,save,bills};
+}
+
+test('prestart edit reuses the original contract through schedule change, first check-in and payment',async t=>{
+ const s=await prestartFixture(t),initial=s.input();
+ assert.equal(s.load('next-pass').currentPassInvoice(s.account(),s.bills()).id,s.invoiceId);
+ const concurrent=await Promise.allSettled([s.save(initial),s.save(initial)]);
+ assert.equal(concurrent.filter(r=>r.status==='fulfilled').length,1);
+ await s.save();
+ await s.service.saveSchedule({action:'saveSchedule',studentId:s.studentId,start:s.start,weekdays:[2,4],expectedUpdatedAt:''},'owner');
+ const a=s.account(),i=s.invoice();
+ assert.deepEqual([a.planUnits,a.remaining,a.planAmount,a.currentPassId,a.currentPassStart,a.openInvoiceId,a.upcomingPasses],
+   [8,8,160000,s.invoiceId,s.start,s.invoiceId,[]]);
+ assert.deepEqual([i.units,i.amount,i.paid,i.allocatedUnits,i.cycleStart,i.status],[8,160000,0,8,s.start,'open']);
+ assert.equal(s.bills().length,1);
+ const ledger=s.records.get('opsCourseLedgers/'+s.studentId);
+ assert.equal(ledger.seed.passes.length,1);assert.equal(ledger.seed.passes[0].units,8);
+ assert.equal(ledger.projection.passes[0].remaining,8);
+ const snapshot={accounts:[a],invoices:s.bills(),students:[{id:s.studentId}],day:'2026-12-30',attendance:[],sequenceContext:{
+   positions:{},cycleStarts:[{studentId:a.id,day:s.start}],canonical:{[a.id]:{seed:ledger.seed,records:[],invoices:s.bills(),today:'2026-12-30'}}}};
+ assert.equal(s.load('upcoming-billing').billingProjection(snapshot,snapshot.day).upcoming.length,0);
+ assert.ok(![...s.records.keys()].some(k=>/^ops(Attendance|Payments|Notices)\//.test(k)));
+ t.mock.timers.setTime(new Date('2026-12-31T05:00:00Z').getTime());
+ await s.service.checkIn(a.id,'1001','device');await s.service.checkIn(a.id,'1001','device');
+ assert.equal(s.account().remaining,7);assert.equal(s.bills().length,1);
+ assert.equal(s.records.get('opsAttendance/'+a.id+'_'+s.start).passId,s.invoiceId);
+ await testPayment(s,{invoiceId:s.invoiceId,requestId:'receive-once',amount:160000,method:'카드'},'owner');
+ assert.equal(s.account().remaining,7);assert.equal(s.bills().length,1);
+});
+test('prestart edit blocks stale clients, mismatched invoice, duplicate reservation and duplicate active invoice',async t=>{
+ const s=await prestartFixture(t);
+ for(const patch of [{amendCurrent:false},{expectedInvoiceId:'other'},{expectedInvoiceUpdatedAt:'stale'},{mode:'depleted',amendCurrent:false,start:''},{start:'2026-12-30',amendCurrent:false}]){
+  const before=structuredClone(s.records);
+  await assert.rejects(s.save({...s.input(),...patch}));assert.deepEqual(s.records,before);
+ }
+ s.records.set('opsInvoices/other',{...s.invoice(),id:'other',passId:'other'});
+ assert.equal(s.load('next-pass').currentPassInvoice(s.account(),s.bills()),undefined);
+ await assert.rejects(s.save());assert.equal(s.account().remaining,4);
+});
+test('prestart edit protects receipts and never grants a second credit for prepayment',async t=>{
+ const s=await prestartFixture(t);
+ await testPayment(s,{invoiceId:s.invoiceId,requestId:'paid',amount:120000,method:'카드'},'owner');
+ const before=structuredClone(s.records);
+ await assert.rejects(s.save(),/수납/);assert.deepEqual(s.records,before);
+ await s.save({...s.input(),amount:120000});
+ assert.equal(s.account().remaining,8);assert.equal(s.bills().length,1);
+ assert.equal(s.invoice().paid,120000);assert.equal(s.invoice().status,'paid');
+ assert.deepEqual(s.records.get('opsPayments/paid'),before.get('opsPayments/paid'));
+});
+
 test('daily quick attendance records the time once and checks current schedule before charging',async()=>{
  const s=setup();await s.seed('quick',8);
  const day=s.load('model').seoulDay(), account=s.records.get('opsAccounts/quick');
